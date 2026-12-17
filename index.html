@@ -13,6 +13,42 @@
         <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
         <style>
 
+            #material-modes {
+                position: fixed;
+                z-index: 1;
+                bottom: max(18px, env(safe-area-inset-bottom));
+                left: 50%;
+                transform: translateX(-50%);
+                display: flex;
+                margin: 0;
+                padding: 4px;
+                border: 1px solid #ffffff36;
+                border-radius: 24px;
+                background: #192126ed;
+                box-shadow: 0 3px 14px #0002;
+            }
+            #material-modes label {
+                cursor: pointer;
+                font: 500 14px/20px Rubik, sans-serif;
+                color: #fff;
+            }
+            #material-modes input {
+                position: absolute;
+                opacity: 0;
+                width: 1px;
+                height: 1px;
+            }
+            #material-modes span {
+                display: block;
+                padding: 9px clamp(10px, 3vw, 20px);
+                border-radius: 20px;
+            }
+            #material-modes label:hover span { background: #ffffff19; }
+            #material-modes input:checked + span { background: #b8f4dc; color: #112d28; }
+            #material-modes input:focus-visible + span { outline: 2px solid #00b4ff; }
+            #material-modes input:disabled + span { opacity: 0.4; cursor: default; }
+            #material-modes:disabled { opacity: 0.55; }
+
             #test-controls-container {
                 position: absolute;
                 display: flex;
@@ -53,6 +89,7 @@
                 font-size: 12px;
             }
 
+            .test-controls[hidden] { display: none; }
             .test-controls {
                 z-index: 1;
                 display: flex;
@@ -141,7 +178,7 @@
             #toast {
                 position: fixed;
                 left: 50%;
-                bottom: 24px;
+                bottom: 80px;
                 transform: translateX(-50%) translateY(20px);
                 background: rgba(20, 20, 20, 0.92);
                 color: #fff;
@@ -218,13 +255,11 @@
                 <label for="tone-mapping-select">Tone Mapping</label>
                 <select id="tone-mapping-select"></select>
             </div>            
-            <div id="ground-controls" class="test-controls">
+            <div id="transform-controls" class="test-controls">
                 <label>
                     <input id="auto-ground" type="checkbox">
                     Auto-ground
                 </label>
-            </div>
-            <div id="flip-x-controls" class="test-controls">
                 <label>
                     <input id="flip-x" type="checkbox">
                     Flip X
@@ -235,8 +270,16 @@
                 <input id="exposure-slider" type="range" min="0.25" max="2.5" step="0.05" value="1.0">
                 <span id="exposure-value" class="test-control-value">1.0</span>
             </div>
+            <div id="tint-controls" class="test-controls" hidden>
+                <label><input id="rear-tint" type="checkbox" checked> Rear surface tint</label>
+                <label><input id="internal-reflection" type="checkbox" checked> Internal reflection</label>
+            </div>
         </div>
 
+        <fieldset id="material-modes" aria-label="Eyewear material" disabled>
+            <label><input type="radio" name="finish" value="original"><span>Original</span></label>
+            <label><input type="radio" name="finish" value="graph" checked><span>Graph</span></label>
+        </fieldset>
         <div id="card">
             <model-viewer
                 id="model-viewer"
@@ -245,32 +288,38 @@
                 environment-image="/static/env/env_2.hdr"
                 shadow-intensity="1"
                 tone-mapping="aces"
-                auto-rotate
                 auto-ground
                 flip-x
                 camera-controls
                 auto-camera-target="bottom">
             </model-viewer>
         </div>
-            <div id="dropzone-target">
-                <div id="dropzone-message">Drop GLB/ZIP/HDR/JPG here!</div>
-            </div>
+        <div id="dropzone-target">
+            <div id="dropzone-message">Drop GLB/ZIP/HDR/JPG here!</div>
+        </div>
         <div id="fullscreen-loader" aria-hidden="true">
             <img src="/static/image/loading.gif" alt="Loading">
         </div>
         <div id="toast" role="status" aria-live="polite"></div>
     </body>
 
-    <script type="text/javascript">
+    <script type="module">
+            import { embeddedGraphs, modelScale } from './materials/embedded.js';
+            import { bindModel } from './eyewear.js';
             const skyboxImages = [
-                null,                
+                null,
                 "static/skybox/bg_offwhite.jpg",
                 "static/skybox/bg_grey.jpg",
                 "static/skybox/bg_beige.jpg",
+                "static/skybox/bg_checkerboard.jpg",
             ];
             let currentSkybox = 0;
 
             const assets = [
+                { url: "static/image/sku_241189.glb", name: "241189" },
+                { url: "static/image/sku_246707.glb", name: "246707" },
+                { url: "static/image/sku_246450.glb", name: "246450" },
+                { url: "static/image/sku_247173.glb", name: "247173" },
                 { url: "static/image/sku_206272.glb", name: "206272" },
             ]
             let currentAsset = 0;
@@ -290,7 +339,8 @@
 
             function updateSkybox() {
                 const skyboxUrl = skyboxImages[currentSkybox];
-                modelViewer.setAttribute('skybox-image', skyboxUrl);
+                if (skyboxUrl) modelViewer.setAttribute('skybox-image', skyboxUrl);
+                else modelViewer.removeAttribute('skybox-image');
                 skyboxName.textContent = skyboxUrl ? skyboxUrl.split('/').pop().split('.')[0] : "<none>";
             }
 
@@ -323,6 +373,10 @@
                     asset = getAssetByIndex(currentAsset);
                     if (!asset) return;
                 }
+                if (modelViewer.getAttribute('src') !== asset.url) modes.disabled = true;
+                // Keep the camera and volume passes in metre-scale scene coordinates.
+                const scale = modelScale(asset.name);
+                modelViewer.scale = [scale, scale, scale].join(' ');
                 modelName.textContent = asset.name;
                 document.getElementById('model-viewer').src = asset.url;
                 document.getElementById('model-viewer').poster = posterUrl;
@@ -335,7 +389,7 @@
                 if (!totalAssets) {
                     return;
                 }
-                add = next ? 1 : -1
+                const add = next ? 1 : -1;
                 currentAsset = (currentAsset + add + totalAssets) % totalAssets;
                 const asset = getAssetByIndex(currentAsset);
                 setupProductUrls(asset)                
@@ -565,6 +619,12 @@
 
             async function handleSkuQueryParam() {
                 const params = new URLSearchParams(window.location.search);
+                const local = assets.findIndex(asset => asset.name === params.get("graph"));
+                if (local >= 0) {
+                    currentAsset = local;
+                    setupProductUrls();
+                    return true;
+                }
                 const sku = params.get("sku");
                 if (!sku) {
                     return false;
@@ -847,20 +907,77 @@
             updateExposure();    
             buildToneMappingOptions();
             updateToneMapping();   
-            handleSkuQueryParam().then((handled) => {
-                if (!handled) {
-                    setupProductUrls();
-                }
-            });
 
-            modelViewer.addEventListener('load', (event) => {
-                console.log("Model Load Status = Success")
+            const modes = document.getElementById("material-modes");
+            const tintControls = document.getElementById('tint-controls');
+            const internalReflection = document.getElementById('internal-reflection');
+            internalReflection.addEventListener('change', applyMode);
+            let preferredMode = "graph";
+            let binding = null;
+            let viewerScene;
+            const rearTint = document.getElementById('rear-tint');
+            rearTint.addEventListener('change', () => {
+                binding?.setRearTint(rearTint.checked);
+                viewerScene.queueRender();
+            });
+            function applyMode() {
+                if (!binding) return;
+                binding.setRearTint(rearTint.checked);
+                let active = preferredMode;
+                try {
+                    if (!binding.apply(preferredMode, internalReflection.checked)) {
+                        active = "original";
+                        showToast("No matching eyewear materials. Showing the original GLB.");
+                    }
+                } catch (error) {
+                    binding.restore();
+                    console.error("Graph failed for", assets[currentAsset].name, error);
+                    active = "original";
+                    showToast("Graph failed. Showing the original GLB.");
+                }
+                // A fallback applies only to this asset. Retry Graph on the next one.
+                modes.querySelector('[value="' + active + '"]').checked = true;
+                tintControls.hidden = active === "original";
+                viewerScene.queueRender();
+            }
+            modes.addEventListener("change", event => {
+                if (event.target.name === "finish") preferredMode = event.target.value;
+                applyMode();
+            });
+            modelViewer.addEventListener('load', async () => {
+                binding?.restore();
+                binding = null;
+                modes.disabled = true;
+                // The vendored model-viewer exposes its Three scene through the $scene symbol.
+                // Keep private API access here so a viewer upgrade can fail back to the GLB.
+                const key = Object.getOwnPropertySymbols(modelViewer).find(key => key.description === "scene");
+                const scene = modelViewer[key];
+                if (!scene?.model?.traverse || !scene.queueRender) {
+                    showToast("Material overrides unavailable. Showing the original GLB.");
+                    return;
+                }
+                viewerScene = scene;
+                const gltf = scene.currentGLTF;
+                const asset = assets[currentAsset];
+                let resolve;
+                try {
+                    resolve = await embeddedGraphs(gltf);
+                } catch (error) {
+                    console.error("Could not load eyewear graphs", error);
+                }
+                if (scene.currentGLTF !== gltf || asset !== assets[currentAsset]) return;
+                binding = bindModel(scene.model, resolve, scene, modelScale(asset.name));
+                modes.disabled = false;
+                applyMode();
             });
 
             modelViewer.addEventListener('error', (event) => {
-                if (event.detail && event.detail.sourceError) {
+                if (event && event.detail && event.detail.sourceError) {
                     console.log("Model Load Status = Failed: " + event.detail.sourceError)
                 }
             });            
+            handleSkuQueryParam().then(handled => {
+                if (!handled) setupProductUrls();
+            });
     </script>
 </html>

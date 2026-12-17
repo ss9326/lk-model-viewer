@@ -11,10 +11,11 @@
     "build": "vite build",
     "preview": "vite build && vite preview",
     "deploy": "vite build && gh-pages -d dist",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test eyewear.test.js"
   },
   "dependencies": {
     "gh-pages": "^6.3.0",
+    "three": "0.174.0",
     "vite": "^7.2.6"
   }
 }
