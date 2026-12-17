@@ -13,6 +13,42 @@
         <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
         <style>
 
+            #material-modes {
+                position: fixed;
+                z-index: 1;
+                bottom: max(18px, env(safe-area-inset-bottom));
+                left: 50%;
+                transform: translateX(-50%);
+                display: flex;
+                margin: 0;
+                padding: 4px;
+                border: 1px solid #ffffff36;
+                border-radius: 24px;
+                background: #192126ed;
+                box-shadow: 0 3px 14px #0002;
+            }
+            #material-modes label {
+                cursor: pointer;
+                font: 500 14px/20px Rubik, sans-serif;
+                color: #fff;
+            }
+            #material-modes input {
+                position: absolute;
+                opacity: 0;
+                width: 1px;
+                height: 1px;
+            }
+            #material-modes span {
+                display: block;
+                padding: 9px clamp(10px, 3vw, 20px);
+                border-radius: 20px;
+            }
+            #material-modes label:hover span { background: #ffffff19; }
+            #material-modes input:checked + span { background: #b8f4dc; color: #112d28; }
+            #material-modes input:focus-visible + span { outline: 2px solid #00b4ff; }
+            #material-modes input:disabled + span { opacity: 0.4; cursor: default; }
+            #material-modes:disabled { opacity: 0.55; }
+
             #test-controls-container {
                 position: absolute;
                 display: flex;
@@ -53,6 +89,7 @@
                 font-size: 12px;
             }
 
+            .test-controls[hidden] { display: none; }
             .test-controls {
                 z-index: 1;
                 display: flex;
@@ -141,7 +178,7 @@
             #toast {
                 position: fixed;
                 left: 50%;
-                bottom: 24px;
+                bottom: 80px;
                 transform: translateX(-50%) translateY(20px);
                 background: rgba(20, 20, 20, 0.92);
                 color: #fff;
@@ -182,7 +219,7 @@
                 }
             }
         </style>
-      <script type="module" crossorigin src="/lk-model-viewer/assets/main-B5Qt9EMX.js"></script>
+      <script type="module" crossorigin src="/lk-model-viewer/assets/main-C8IQrgu-.js"></script>
     </head>
     <body>
         <div id="test-controls-container" class="is-collapsed">
@@ -219,13 +256,11 @@
                 <label for="tone-mapping-select">Tone Mapping</label>
                 <select id="tone-mapping-select"></select>
             </div>            
-            <div id="ground-controls" class="test-controls">
+            <div id="transform-controls" class="test-controls">
                 <label>
                     <input id="auto-ground" type="checkbox">
                     Auto-ground
                 </label>
-            </div>
-            <div id="flip-x-controls" class="test-controls">
                 <label>
                     <input id="flip-x" type="checkbox">
                     Flip X
@@ -236,8 +271,16 @@
                 <input id="exposure-slider" type="range" min="0.25" max="2.5" step="0.05" value="1.0">
                 <span id="exposure-value" class="test-control-value">1.0</span>
             </div>
+            <div id="tint-controls" class="test-controls" hidden>
+                <label><input id="rear-tint" type="checkbox" checked> Rear surface tint</label>
+                <label><input id="internal-reflection" type="checkbox" checked> Internal reflection</label>
+            </div>
         </div>
 
+        <fieldset id="material-modes" aria-label="Eyewear material" disabled>
+            <label><input type="radio" name="finish" value="original"><span>Original</span></label>
+            <label><input type="radio" name="finish" value="graph" checked><span>Graph</span></label>
+        </fieldset>
         <div id="card">
             <model-viewer
                 id="model-viewer"
@@ -246,622 +289,19 @@
                 environment-image="/static/env/env_2.hdr"
                 shadow-intensity="1"
                 tone-mapping="aces"
-                auto-rotate
                 auto-ground
                 flip-x
                 camera-controls
                 auto-camera-target="bottom">
             </model-viewer>
         </div>
-            <div id="dropzone-target">
-                <div id="dropzone-message">Drop GLB/ZIP/HDR/JPG here!</div>
-            </div>
+        <div id="dropzone-target">
+            <div id="dropzone-message">Drop GLB/ZIP/HDR/JPG here!</div>
+        </div>
         <div id="fullscreen-loader" aria-hidden="true">
             <img src="/lk-model-viewer/static/image/loading.gif" alt="Loading">
         </div>
         <div id="toast" role="status" aria-live="polite"></div>
     </body>
 
-    <script type="text/javascript">
-            const skyboxImages = [
-                null,                
-                "static/skybox/bg_offwhite.jpg",
-                "static/skybox/bg_grey.jpg",
-                "static/skybox/bg_beige.jpg",
-            ];
-            let currentSkybox = 0;
-
-            const assets = [
-                { url: "static/image/sku_206272.glb", name: "206272" },
-            ]
-            let currentAsset = 0;
-
-            const envs = [
-                { url: "static/env/env_2.hdr", name: "env_2" },
-                { url: "static/env/env_12.hdr", name: "env_12" },
-            ]
-            let currentEnv = 0;            
-            const toneMappingOptions = [
-                { value: "aces", label: "ACES" },
-                { value: "linear", label: "Linear" },                
-                { value: "neutral", label: "Neutral" },
-                { value: "agx", label: "AgX" },
-                { value: "reinhard", label: "Reinhard" },
-            ];
-
-            function updateSkybox() {
-                const skyboxUrl = skyboxImages[currentSkybox];
-                modelViewer.setAttribute('skybox-image', skyboxUrl);
-                skyboxName.textContent = skyboxUrl ? skyboxUrl.split('/').pop().split('.')[0] : "<none>";
-            }
-
-            function updateEnv() {
-                const env = envs[currentEnv];
-                const envUrl = env ? env.url : null;
-                modelViewer.setAttribute('environment-image', envUrl);
-                envName.textContent = env ? env.name : "<none>";
-            }            
-
-            function getAssetByIndex(index) {
-                return assets[index] || null;
-            }
-
-            function extractSkuId(fileName) {
-                const lowerName = fileName.toLowerCase();
-                const glbIndex = lowerName.lastIndexOf(".glb");
-                if (glbIndex === -1) {
-                    return null;
-                }
-                const baseName = fileName.slice(0, glbIndex);
-                const skuIndex = lowerName.lastIndexOf("sku_");
-                const candidate = skuIndex !== -1 ? fileName.slice(skuIndex + 4, glbIndex) : baseName;
-                const trimmed = candidate.trim();
-                return trimmed ? trimmed : null;
-            }
-
-            function setupProductUrls(asset, posterUrl) {
-                if (!asset) {
-                    asset = getAssetByIndex(currentAsset);
-                    if (!asset) return;
-                }
-                modelName.textContent = asset.name;
-                document.getElementById('model-viewer').src = asset.url;
-                document.getElementById('model-viewer').poster = posterUrl;
-
-                modelIndex.textContent = `${currentAsset + 1} / ${assets.length}`;   
-            }
-
-            function onModelChangeEvent(next = true) {
-                const totalAssets = assets.length;
-                if (!totalAssets) {
-                    return;
-                }
-                add = next ? 1 : -1
-                currentAsset = (currentAsset + add + totalAssets) % totalAssets;
-                const asset = getAssetByIndex(currentAsset);
-                setupProductUrls(asset)                
-            }
-
-            function isGlbFile(file) {
-                if (!file) return false;
-                const lowerName = file.name.toLowerCase();
-                return file.type === "model/gltf-binary" || lowerName.endsWith(".glb");
-            }
-
-            function isZipFile(file) {
-                if (!file) return false;
-                const lowerName = file.name.toLowerCase();
-                return file.type === "application/zip" || lowerName.endsWith(".zip");
-            }
-
-            function isValidModelUrl(urlString) {
-                try {
-                    const url = new URL(urlString, window.location.href);
-                    const pathname = url.pathname.toLowerCase();
-                    return pathname.endsWith(".glb") || pathname.endsWith(".zip");
-                } catch {
-                    return false;
-                }
-            }
-
-            function isZipUrl(urlString) {
-                try {
-                    const url = new URL(urlString, window.location.href);
-                    return url.pathname.toLowerCase().endsWith(".zip");
-                } catch {
-                    return false;
-                }
-            }
-
-            function getFirstGlbEntryNameFromZip(zip) {
-                const names = Object.keys(zip.files)
-                    .filter((name) => !zip.files[name].dir && name.toLowerCase().endsWith(".glb"))
-                    .sort();
-                return names.length ? names[0] : null;
-            }
-
-            function getFirstEnvEntryNameFromZip(zip) {
-                const names = Object.keys(zip.files)
-                    .filter((name) => {
-                        if (zip.files[name].dir) {
-                            return false;
-                        }
-                        const lowerName = name.toLowerCase();
-                        return lowerName.endsWith(".hdr") || lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg");
-                    })
-                    .sort();
-                return names.length ? names[0] : null;
-            }
-
-            async function detectZipContentType(blob) {
-                if (!window.JSZip) {
-                    throw new Error("ZIP support is unavailable.");
-                }
-                const zip = await window.JSZip.loadAsync(blob);
-                if (getFirstGlbEntryNameFromZip(zip)) {
-                    return "model";
-                }
-                if (getFirstEnvEntryNameFromZip(zip)) {
-                    return "env";
-                }
-                return null;
-            }
-
-            async function extractFirstGlbFromZipBlob(blob) {
-                if (!window.JSZip) {
-                    throw new Error("ZIP support is unavailable.");
-                }
-                const zip = await window.JSZip.loadAsync(blob);
-                const entryName = getFirstGlbEntryNameFromZip(zip);
-                if (!entryName) {
-                    throw new Error("ZIP does not contain a GLB file.");
-                }
-                const glbBlob = await zip.files[entryName].async("blob");
-                return { blob: glbBlob, entryName };
-            }
-
-            async function extractFirstEnvFromZipBlob(blob) {
-                if (!window.JSZip) {
-                    throw new Error("ZIP support is unavailable.");
-                }
-                const zip = await window.JSZip.loadAsync(blob);
-                const entryName = getFirstEnvEntryNameFromZip(zip);
-                if (!entryName) {
-                    throw new Error("ZIP does not contain an HDR or JPG file.");
-                }
-                const envBlob = await zip.files[entryName].async("blob");
-                return { blob: envBlob, entryName };
-            }
-
-            function extractNameFromZipEntry(entryName) {
-                const filename = entryName.split("/").pop() || entryName;
-                const skuId = extractSkuId(filename);
-                if (skuId) {
-                    return skuId;
-                }
-                return filename.replace(/\.glb$/i, "") || "remote-model";
-            }
-
-            function extractEnvNameFromZipEntry(entryName) {
-                const filename = entryName.split("/").pop() || entryName;
-                return filename.replace(/\.(hdr|jpg|jpeg)$/i, "") || "environment";
-            }
-
-            function upsertAsset({ url, name, revokable = false }) {
-                const existingIndex = assets.findIndex((asset) => asset.url === url || asset.name === name);
-                const nextAsset = { url, name, revokable };
-                if (existingIndex >= 0) {
-                    const existing = assets[existingIndex];
-                    if (existing.revokable) {
-                        URL.revokeObjectURL(existing.url);
-                    }
-                    assets[existingIndex] = nextAsset;
-                    return existingIndex;
-                }
-                assets.push(nextAsset);
-                return assets.length - 1;
-            }
-
-            function addAssetBlob(name, blob) {
-                const url = URL.createObjectURL(blob);
-                return upsertAsset({ url, name, revokable: true });
-            }
-
-            async function addDroppedModels(fileList) {
-                const files = Array.from(fileList || []).filter((file) => isGlbFile(file) || isZipFile(file));
-                if (!files.length) {
-                    return;
-                }
-                let firstIndex = null;
-                for (const file of files) {
-                    if (isGlbFile(file)) {
-                        const skuId = extractSkuId(file.name);
-                        if (!skuId) {
-                            continue;
-                        }
-                        const index = addAssetBlob(skuId, file);
-                        if (firstIndex === null) {
-                            firstIndex = index;
-                        }
-                        continue;
-                    }
-                    try {
-                        const extracted = await extractFirstGlbFromZipBlob(file);
-                        const name = extractNameFromZipEntry(extracted.entryName);
-                        const index = addAssetBlob(name, extracted.blob);
-                        if (firstIndex === null) {
-                            firstIndex = index;
-                        }
-                    } catch (error) {
-                        showToast(error.message || "Unable to extract GLB from ZIP.");
-                    }
-                }
-                if (firstIndex !== null) {
-                    currentAsset = firstIndex;
-                    setupProductUrls();
-                }
-            }
-
-            function getNameFromUrl(rawUrl) {
-                const cleaned = rawUrl.split("#")[0].split("?")[0];
-                const lastSlash = cleaned.lastIndexOf("/");
-                const filename = lastSlash >= 0 ? cleaned.slice(lastSlash + 1) : cleaned;
-                if (!filename) {
-                    return "remote-model";
-                }
-                const skuId = extractSkuId(filename);
-                if (skuId) {
-                    return skuId;
-                }
-                return filename.replace(/\.glb$/i, "") || filename;
-            }
-
-            function delay(ms) {
-                return new Promise(resolve => setTimeout(resolve, ms));
-            }
-
-            async function addGlbUrl(rawUrl) {
-                const trimmed = rawUrl.trim();
-                if (!trimmed) {
-                    return false;
-                }
-                if (!isValidModelUrl(trimmed)) {
-                    showToast("Please enter a valid .glb or .zip URL.");
-                    return false;
-                }
-                const name = getNameFromUrl(trimmed);
-                let assetUrl = trimmed;
-                let revokable = false;
-                fullscreenLoader.classList.add("is-visible");
-                try {
-                    const controller = new AbortController();
-                    const timeoutId = setTimeout(() => controller.abort(), 15000);
-                    const response = await fetch(trimmed, { signal: controller.signal, mode: "cors" });
-                    clearTimeout(timeoutId);
-                    if (!response.ok) {
-                        throw new Error(`HTTP ${response.status}`);
-                    }
-                    let blob = await response.blob();
-                    let resolvedName = name;
-                    if (isZipUrl(trimmed)) {
-                        const extracted = await extractFirstGlbFromZipBlob(blob);
-                        blob = extracted.blob;
-                        resolvedName = extractNameFromZipEntry(extracted.entryName);
-                    }
-                    assetUrl = URL.createObjectURL(blob);
-                    revokable = true;
-                    currentAsset = upsertAsset({ url: assetUrl, name: resolvedName, revokable });
-                    setupProductUrls();
-                    return true;
-                } catch (error) {
-                    const message = error?.name === "AbortError"
-                        ? "Download timed out. Please try again."
-                        : (error && error.message) || "Unable to download the model (likely CORS blocked). Use a CORS-enabled URL or proxy.";
-                    showToast(message);
-                    return false;
-                } finally {
-                    fullscreenLoader.classList.remove("is-visible");
-                }
-            }
-
-            async function handleSkuQueryParam() {
-                const params = new URLSearchParams(window.location.search);
-                const sku = params.get("sku");
-                if (!sku) {
-                    return false;
-                }
-                const trimmed = sku.trim();
-                if (!trimmed) {
-                    return false;
-                }
-                return await addGlbUrl(buildSkuGlbUrl(trimmed));
-            }
-
-            function buildSkuGlbUrl(skuId) {
-                const encoded = encodeURIComponent(skuId.trim());
-                return `https://lookr-static.lenskart.com/frameassets/${encoded}/orignal/sku_${encoded}.glb`;
-            }
-
-            function updateExposure() {
-                const exposure = exposureSlider.value;
-                modelViewer.setAttribute('exposure', exposure);
-                exposureValue.textContent = exposure;
-            }
-
-            function buildToneMappingOptions() {
-                toneMappingSelect.innerHTML = "";
-                toneMappingOptions.forEach((option) => {
-                    const element = document.createElement("option");
-                    element.value = option.value;
-                    element.textContent = option.label;
-                    toneMappingSelect.appendChild(element);
-                });
-            }
-
-            function updateToneMapping(nextValue) {
-                const current = modelViewer.getAttribute("tone-mapping");
-                const fallback = toneMappingOptions[0]?.value || "aces";
-                const desired = nextValue || toneMappingSelect.value || current || fallback;
-                const isKnown = toneMappingOptions.some((option) => option.value === desired);
-                const selected = isKnown ? desired : fallback;
-                toneMappingSelect.value = selected;
-                modelViewer.setAttribute("tone-mapping", selected);
-            }
-
-            function isEnvFile(file) {
-                if (!file) return false;
-                const lowerName = file.name.toLowerCase();
-                return lowerName.endsWith(".hdr") || lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg");
-            }
-
-            function isEnvZipFile(file) {
-                return isZipFile(file);
-            }
-
-            function addEnvFile(file) {
-                if (!isEnvFile(file)) {
-                    return;
-                }
-                const url = URL.createObjectURL(file);
-                const name = file.name.replace(/\.(hdr|jpg|jpeg)$/i, "");
-                envs.push({ url, name, revokable: true });
-                currentEnv = envs.length - 1;
-                updateEnv();
-            }
-
-            function addEnvBlob(name, blob) {
-                const url = URL.createObjectURL(blob);
-                envs.push({ url, name, revokable: true });
-                currentEnv = envs.length - 1;
-                updateEnv();
-            }
-
-            async function addEnvFiles(fileList) {
-                const files = Array.from(fileList || []).filter((file) => isEnvFile(file) || isEnvZipFile(file));
-                if (!files.length) {
-                    return;
-                }
-                for (const file of files) {
-                    if (isEnvFile(file)) {
-                        addEnvFile(file);
-                        continue;
-                    }
-                    try {
-                        const extracted = await extractFirstEnvFromZipBlob(file);
-                        const name = extractEnvNameFromZipEntry(extracted.entryName);
-                        addEnvBlob(name, extracted.blob);
-                    } catch (error) {
-                        showToast(error.message || "Unable to extract environment from ZIP.");
-                    }
-                }
-            }
-            
-            const modelViewer = document.querySelector('model-viewer');
-
-            const changeSkyboxButton = document.getElementById('change-skybox-button');
-            const skyboxName = document.getElementById('skybox-name');
-            const changeEnvButton = document.getElementById('change-env-button');            
-            const envName = document.getElementById('env-name');            
-            const modelName = document.getElementById('model-name');     
-            const modelIndex = document.getElementById('model-index');
-            const changeModelRButton = document.getElementById('change-model-r-button');
-            const changeModelLButton = document.getElementById('change-model-l-button');
-            const exposureSlider = document.getElementById('exposure-slider');
-            const exposureValue = document.getElementById('exposure-value');
-            const dropzoneTarget = document.getElementById('dropzone-target');
-            const browseGlbButton = document.getElementById('glb-browse-button');
-            const urlGlbButton = document.getElementById('glb-url-button');
-            const glbFileInput = document.getElementById('glb-file-input');
-            const browseEnvButton = document.getElementById('browse-env-button');
-            const envFileInput = document.getElementById('env-file-input');
-            const toneMappingSelect = document.getElementById('tone-mapping-select');
-            const controlsToggle = document.getElementById('controls-toggle');
-            const controlsContainer = document.getElementById('test-controls-container');
-            const fullscreenLoader = document.getElementById('fullscreen-loader');
-            const autoGround = document.getElementById('auto-ground');
-            const flipX = document.getElementById('flip-x');
-            const toast = document.getElementById('toast');
-            let toastTimeout = null;
-
-            function showToast(message, duration = 3500) {
-                if (!toast) return;
-                toast.textContent = message;
-                toast.classList.add("is-visible");
-                if (toastTimeout) {
-                    clearTimeout(toastTimeout);
-                }
-                toastTimeout = setTimeout(() => {
-                    toast.classList.remove("is-visible");
-                }, duration);
-            }
-
-
-            changeSkyboxButton.addEventListener('click', () => {
-                currentSkybox = (currentSkybox + 1) % skyboxImages.length;
-                updateSkybox();
-            });
-
-            changeEnvButton.addEventListener('click', () => {
-                currentEnv = (currentEnv + 1) % envs.length;
-                updateEnv();
-            })
-
-            changeModelRButton.addEventListener('click', () => {
-                onModelChangeEvent(true);
-            });
-            changeModelLButton.addEventListener('click', () => {
-                onModelChangeEvent(false);
-            });
-
-
-            exposureSlider.addEventListener('input', () => {
-                updateExposure();
-            });
-
-            toneMappingSelect.addEventListener("change", (event) => {
-                updateToneMapping(event.target.value);
-            });
-
-            autoGround.checked = modelViewer.hasAttribute("auto-ground");
-            flipX.checked = modelViewer.hasAttribute("flip-x");
-
-            autoGround.addEventListener("change", (event) => {
-                modelViewer.toggleAttribute("auto-ground", event.target.checked);
-            });
-
-            flipX.addEventListener("change", (event) => {
-                modelViewer.toggleAttribute("flip-x", event.target.checked);
-            });
-
-            controlsToggle.addEventListener("click", () => {
-                const isCollapsed = controlsContainer.classList.toggle("is-collapsed");
-                controlsToggle.setAttribute("aria-expanded", String(!isCollapsed));
-                controlsToggle.textContent = isCollapsed ? "+" : "-";
-            });
-
-            browseGlbButton.addEventListener('click', () => {
-                glbFileInput.click();
-            });
-
-            urlGlbButton.addEventListener('click', async () => {
-                const input = prompt("Enter a .glb/.zip URL or SKU");
-                if (input != null) {
-                    const trimmed = input.trim();
-                    if (!trimmed) {
-                        return;
-                    }
-                    if (isValidModelUrl(trimmed)) {
-                        await addGlbUrl(trimmed);
-                    } else {
-                        await addGlbUrl(buildSkuGlbUrl(trimmed));
-                    }
-                }
-            });
-
-            glbFileInput.addEventListener('change', (event) => {
-                addDroppedModels(event.target.files);
-                glbFileInput.value = "";
-            });
-
-            browseEnvButton.addEventListener('click', () => {
-                envFileInput.click();
-            });
-
-            envFileInput.addEventListener('change', (event) => {
-                addEnvFiles(event.target.files);
-                envFileInput.value = "";
-            });
-
-            let dragCounter = 0;
-
-            function showDropzone() {
-                dropzoneTarget.classList.add('is-dragover');
-            }
-
-            function hideDropzone() {
-                dropzoneTarget.classList.remove('is-dragover');
-            }
-
-            window.addEventListener('dragenter', (event) => {
-                event.preventDefault();
-                dragCounter += 1;
-                showDropzone();
-            });
-
-            window.addEventListener('dragover', (event) => {
-                event.preventDefault();
-            });
-
-            window.addEventListener('dragleave', (event) => {
-                event.preventDefault();
-                dragCounter = Math.max(0, dragCounter - 1);
-                if (dragCounter === 0) {
-                    hideDropzone();
-                }
-            });
-
-            window.addEventListener('drop', async (event) => {
-                event.preventDefault();
-                dragCounter = 0;
-                hideDropzone();
-                const files = Array.from(event.dataTransfer.files || []);
-                const modelFiles = files.filter(isGlbFile);
-                const envFiles = files.filter(isEnvFile);
-                const zipFiles = files.filter(isZipFile);
-                for (const zipFile of zipFiles) {
-                    try {
-                        const kind = await detectZipContentType(zipFile);
-                        if (kind === "model") {
-                            modelFiles.push(zipFile);
-                        } else if (kind === "env") {
-                            envFiles.push(zipFile);
-                        } else {
-                            showToast("ZIP does not contain a supported model or environment file.");
-                        }
-                    } catch (error) {
-                        showToast(error.message || "Unable to inspect ZIP contents.");
-                    }
-                }
-                if (modelFiles.length) {
-                    addDroppedModels(modelFiles);
-                }
-                if (envFiles.length) {
-                    addEnvFiles(envFiles);
-                }
-            });
-
-            window.addEventListener('beforeunload', () => {
-                assets.forEach((asset) => {
-                    if (asset.revokable) {
-                        URL.revokeObjectURL(asset.url);
-                    }
-                });
-                envs.forEach((env) => {
-                    if (env.revokable) {
-                        URL.revokeObjectURL(env.url);
-                    }
-                });
-            });
-
-            updateSkybox();
-            updateEnv();            
-            updateExposure();    
-            buildToneMappingOptions();
-            updateToneMapping();   
-            handleSkuQueryParam().then((handled) => {
-                if (!handled) {
-                    setupProductUrls();
-                }
-            });
-
-            modelViewer.addEventListener('load', (event) => {
-                console.log("Model Load Status = Success")
-            });
-
-            modelViewer.addEventListener('error', (event) => {
-                if (event.detail && event.detail.sourceError) {
-                    console.log("Model Load Status = Failed: " + event.detail.sourceError)
-                }
-            });            
-    </script>
 </html>
