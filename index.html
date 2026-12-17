@@ -77,6 +77,18 @@
                 font-size: 12px;
             }
 
+            #fps-counter {
+                min-width: 64px;
+                text-align: center;
+                font-size: 14px;
+                white-space: nowrap;
+                font-variant-numeric: tabular-nums;
+                background: rgba(255, 255, 255, 0.35);
+                padding: 4px 6px;
+                border-radius: 6px;
+                margin-top: 8px;
+            }
+
             #controls-toggle {
                 display: block;
                 text-align: center;
@@ -118,6 +130,12 @@
             #exposure-controls {
                 min-width: 125px;
             }
+
+            #bsdf-tests summary, #volume-settings summary { cursor: pointer; }
+            #bsdf-tests label, #volume-settings label { display: block; margin-top: 5px; }
+            #bsdf-tests select { display: block; width: 100%; }
+            #bsdf-tests button { margin-top: 6px; }
+            #bsdf-tests small { display: block; max-width: 185px; line-height: 1.4; margin-top: 6px; }
 
             .change-button {
                 height: 26px;
@@ -204,6 +222,8 @@
                     gap: 12px;
                     padding: 12px;
                     width: min(92vw, 360px);
+                    max-height: calc(100dvh - 90px);
+                    overflow-y: auto;
                 }
 
                 .test-controls-row {
@@ -222,9 +242,12 @@
     </head>
     <body>
         <div id="test-controls-container" class="is-collapsed">
-            <div class="controls-header">
-                <span>Settings</span>
-                <button id="controls-toggle" type="button" aria-expanded="false">+</button>
+            <div id="test-controls">
+                <div class="controls-header">
+                    <span>Settings</span>
+                    <button id="controls-toggle" type="button" aria-expanded="false">+</button>
+                </div>
+                <span id="fps-counter" title="Rendered frames per second (500 ms average)">— FPS</span>
             </div>
             <div id="model-controls" class="test-controls">
                 <div class="test-controls-row">
@@ -271,8 +294,51 @@
                 <span id="exposure-value" class="test-control-value">1.0</span>
             </div>
             <div id="tint-controls" class="test-controls" hidden>
-                <label><input id="rear-tint" type="checkbox" checked> Rear surface tint</label>
-                <label><input id="internal-reflection" type="checkbox" checked> Internal reflection</label>
+                <details id="volume-settings">
+                    <summary>Volume settings</summary>
+                    <label><input id="rear-tint" type="checkbox" checked> Rear surface tint</label>
+                    <label><input id="thickness-attenuation" type="checkbox" checked> Thickness attenuation</label>
+                    <label><input id="frame-overlap" type="checkbox" checked> Frame overlap</label>
+                </details>
+                <details id="bsdf-tests">
+                    <summary>BSDF tests</summary>
+                    <label><input type="checkbox" name="bsdf-test" value="Transparent" checked> Transparent BSDF</label>
+                    <label><input type="checkbox" name="bsdf-test" value="Glass" checked> Glass BSDF</label>
+                    <label><input type="checkbox" name="bsdf-test" value="Glossy" checked> Glossy BSDF</label>
+                    <label><input type="checkbox" name="bsdf-test" value="Emission" checked> Emission</label>
+                    <details id="glass-ray-tests">
+                        <summary>Glass BSDF settings</summary>
+                        <label><input id="native-glass" type="checkbox"> Force native Glass transmission</label>
+                        <label for="glass-roughness-test">Glass roughness</label>
+                        <select id="glass-roughness-test">
+                            <option value="">Authored</option>
+                            <option value="0">0.0</option>
+                            <option value="0.25">0.25</option>
+                            <option value="0.5">0.5</option>
+                            <option value="0.75">0.75</option>
+                            <option value="1">1.0</option>
+                        </select>
+                        <label><input id="exit-fresnel" type="checkbox" checked> Exit Fresnel</label>
+                        <label><input id="exit-refraction" type="checkbox" checked> Exit refraction</label>
+                        <label><input id="single-ray-glass" type="checkbox" checked> Single-ray Glass</label>
+                        <label><input id="internal-reflection" type="checkbox"> Internal reflection</label>
+                        <label><input id="bypass-tir" type="checkbox"> Bypass total internal reflection</label>
+                        <label><input id="parallel-rear-normal" type="checkbox"> Assume parallel rear surface</label>
+                        <label><input id="visualize-native-fallback" type="checkbox"> Visualize native fallback</label>
+                        <small>Green = custom, red = native, yellow = both (multiple Glass nodes). Force native bypasses the custom ray tests.</small>
+                    </details>
+                    <label for="glossy-roughness-test">Glossy roughness</label>
+                    <select id="glossy-roughness-test">
+                        <option value="">Authored</option>
+                        <option value="0">0.0</option>
+                        <option value="0.25">0.25</option>
+                        <option value="0.5">0.5</option>
+                        <option value="0.75">0.75</option>
+                        <option value="1">1.0</option>
+                    </select>
+                    <small>Glass-containing materials only. Disabled nodes contribute zero; authored Mix factors stay unchanged. All checked restores the full graph.</small>
+                    <button id="reset-bsdf-tests" type="button">Reset BSDF tests</button>
+                </details>
             </div>
         </div>
 
@@ -304,14 +370,14 @@
     </body>
 
     <script type="module">
-            import { embeddedGraphs, modelScale } from './materials/embedded.js';
-            import { bindModel } from './eyewear.js';
+            import { embeddedGraphs, modelScale, bindModel } from './materials/index.js';
+            import { createFpsSampler } from './fps.js';
             const skyboxImages = [
-                null,
                 "static/skybox/bg_offwhite.jpg",
                 "static/skybox/bg_grey.jpg",
                 "static/skybox/bg_beige.jpg",
                 "static/skybox/bg_checkerboard.jpg",
+                null,
             ];
             let currentSkybox = 0;
 
@@ -320,7 +386,10 @@
                 { url: "static/image/sku_246707.glb", name: "246707" },
                 { url: "static/image/sku_246450.glb", name: "246450" },
                 { url: "static/image/sku_247173.glb", name: "247173" },
+                { url: "static/image/sku_226588.glb", name: "226588" },
                 { url: "static/image/sku_206272.glb", name: "206272" },
+                { url: "static/image/sku_152987.glb", name: "152987" },
+                { url: "static/image/sku_229381.glb", name: "229381" },
             ]
             let currentAsset = 0;
 
@@ -368,20 +437,36 @@
                 return trimmed ? trimmed : null;
             }
 
-            function setupProductUrls(asset, posterUrl) {
+            let framing = 0;
+            async function gltfDocument(url) {
+                const response = await fetch(url);
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                const buffer = await response.arrayBuffer();
+                const length = new DataView(buffer).getUint32(12, true);
+                return JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 20, length)));
+            }
+
+            async function setupProductUrls(asset, posterUrl) {
                 if (!asset) {
                     asset = getAssetByIndex(currentAsset);
                     if (!asset) return;
                 }
                 if (modelViewer.getAttribute('src') !== asset.url) modes.disabled = true;
-                // Keep the camera and volume passes in metre-scale scene coordinates.
-                const scale = modelScale(asset.name);
+                const request = ++framing;
+                let scale = 1;
+                try {
+                    scale = modelScale(await gltfDocument(asset.url));
+                } catch (error) {
+                    console.error('Could not measure frame width', error);
+                }
+                if (request !== framing) return;
+                // Frame the scaled model. Applying the scale after load leaves the
+                // camera on the unscaled bounds and the frame appears tiny.
                 modelViewer.scale = [scale, scale, scale].join(' ');
                 modelName.textContent = asset.name;
-                document.getElementById('model-viewer').src = asset.url;
-                document.getElementById('model-viewer').poster = posterUrl;
-
-                modelIndex.textContent = `${currentAsset + 1} / ${assets.length}`;   
+                modelViewer.src = asset.url;
+                modelViewer.poster = posterUrl;
+                modelIndex.textContent = `${currentAsset + 1} / ${assets.length}`;
             }
 
             function onModelChangeEvent(next = true) {
@@ -911,10 +996,58 @@
             const modes = document.getElementById("material-modes");
             const tintControls = document.getElementById('tint-controls');
             const internalReflection = document.getElementById('internal-reflection');
+            const exitFresnel = document.getElementById('exit-fresnel');
+            const bsdfTests = [...document.querySelectorAll('input[name="bsdf-test"]')];
+            const nativeGlass = document.getElementById('native-glass');
+            const thicknessAttenuation = document.getElementById('thickness-attenuation');
+            const frameOverlap = document.getElementById('frame-overlap');
+            const exitRefraction = document.getElementById('exit-refraction');
+            const bypassTIR = document.getElementById('bypass-tir');
+            const parallelRearNormal = document.getElementById('parallel-rear-normal');
+            const singleRayGlass = document.getElementById('single-ray-glass');
+            const visualizeNativeFallback = document.getElementById('visualize-native-fallback');
+            const glassRoughnessTest = document.getElementById('glass-roughness-test');
+            const glossyRoughnessTest = document.getElementById('glossy-roughness-test');
+            const optionalRoughness = select => select.value === '' ? undefined : Number(select.value);
             internalReflection.addEventListener('change', applyMode);
+            exitFresnel.addEventListener('change', applyMode);
+            for (const control of [...bsdfTests, glassRoughnessTest, glossyRoughnessTest, nativeGlass,
+                thicknessAttenuation, frameOverlap, exitRefraction, bypassTIR, parallelRearNormal,
+                singleRayGlass, visualizeNativeFallback]) {
+                control.addEventListener('change', applyMode);
+            }
+            document.getElementById('reset-bsdf-tests').addEventListener('click', () => {
+                for (const checkbox of bsdfTests) checkbox.checked = true;
+                nativeGlass.checked = false;
+                thicknessAttenuation.checked = true;
+                frameOverlap.checked = true;
+                exitRefraction.checked = true;
+                bypassTIR.checked = false;
+                parallelRearNormal.checked = false;
+                singleRayGlass.checked = false;
+                visualizeNativeFallback.checked = false;
+                glassRoughnessTest.value = '';
+                glossyRoughnessTest.value = '';
+                applyMode();
+            });
             let preferredMode = "graph";
             let binding = null;
             let viewerScene;
+            const fpsCounter = document.getElementById('fps-counter');
+            const sampleFps = createFpsSampler();
+            function resetFps() {
+                sampleFps(null, performance.now());
+                fpsCounter.textContent = '— FPS';
+            }
+            // model-viewer's renderCount advances once per rendered viewer frame,
+            // excluding its shadow and our offscreen volume-capture passes.
+            setInterval(() => {
+                const count = modelViewer.loaded && !document.hidden ? viewerScene?.renderCount : null;
+                const fps = sampleFps(count, performance.now());
+                const label = fps === null ? '— FPS' : fps === 0 ? 'Idle' : fps + ' FPS';
+                if (fpsCounter.textContent !== label) fpsCounter.textContent = label;
+            }, 500);
+            document.addEventListener('visibilitychange', resetFps);
             const rearTint = document.getElementById('rear-tint');
             rearTint.addEventListener('change', () => {
                 binding?.setRearTint(rearTint.checked);
@@ -925,7 +1058,19 @@
                 binding.setRearTint(rearTint.checked);
                 let active = preferredMode;
                 try {
-                    if (!binding.apply(preferredMode, internalReflection.checked)) {
+                    if (!binding.apply(preferredMode, internalReflection.checked, exitFresnel.checked, {
+                        forceNativeGlass: nativeGlass.checked,
+                        thicknessAttenuation: thicknessAttenuation.checked,
+                        frameOverlap: frameOverlap.checked,
+                        exitRefraction: exitRefraction.checked,
+                        bypassTIR: bypassTIR.checked,
+                        parallelRearNormal: parallelRearNormal.checked,
+                        singleRayGlass: singleRayGlass.checked,
+                        visualizeNativeFallback: visualizeNativeFallback.checked,
+                        disabledBsdfs: bsdfTests.filter(checkbox => !checkbox.checked).map(checkbox => checkbox.value),
+                        glassRoughness: optionalRoughness(glassRoughnessTest),
+                        glossyRoughness: optionalRoughness(glossyRoughnessTest)
+                    })) {
                         active = "original";
                         showToast("No matching eyewear materials. Showing the original GLB.");
                     }
@@ -952,21 +1097,22 @@
                 // Keep private API access here so a viewer upgrade can fail back to the GLB.
                 const key = Object.getOwnPropertySymbols(modelViewer).find(key => key.description === "scene");
                 const scene = modelViewer[key];
+                viewerScene = scene;
+                resetFps();
                 if (!scene?.model?.traverse || !scene.queueRender) {
                     showToast("Material overrides unavailable. Showing the original GLB.");
                     return;
                 }
-                viewerScene = scene;
                 const gltf = scene.currentGLTF;
                 const asset = assets[currentAsset];
                 let resolve;
                 try {
-                    resolve = await embeddedGraphs(gltf);
+                    resolve = await embeddedGraphs(gltf, asset.name);
                 } catch (error) {
                     console.error("Could not load eyewear graphs", error);
                 }
                 if (scene.currentGLTF !== gltf || asset !== assets[currentAsset]) return;
-                binding = bindModel(scene.model, resolve, scene, modelScale(asset.name));
+                binding = bindModel(scene.model, resolve, scene, modelScale(gltf.parser?.json));
                 modes.disabled = false;
                 applyMode();
             });

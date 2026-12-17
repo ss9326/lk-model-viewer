@@ -65,3 +65,51 @@ export function clearPad(material, p) {
         `);
     };
 }
+
+const coating = /* glsl */ `
+vec3 eyewearCoating(float c) {
+    // Dielectric Fresnel is the coordinate into the Blender LENSES color ramp.
+    const float eta2 = 1.25 * 1.25;
+    float t = sqrt(eta2 - 1.0 + c*c);
+    float s = (c-t) / (c+t);
+    float p = (eta2*c-t) / (eta2*c+t);
+    float f = 0.5 * (s*s + p*p);
+    vec3 rgb = vec3(0.0, 0.19549, 0.2);
+    rgb = mix(rgb, vec3(0.08972, 0.23309, 0.31148), clamp((f-0.00455)/0.01136, 0.0, 1.0));
+    rgb = mix(rgb, vec3(0.26826, 0.28873, 0.46472), clamp((f-0.01591)/0.175, 0.0, 1.0));
+    rgb = mix(rgb, vec3(0.68239, 0.39247, 0.7), clamp((f-0.19091)/0.21818, 0.0, 1.0));
+    rgb = mix(rgb, vec3(0.7, 0.45361, 0.61299), clamp((f-0.40909)/0.45, 0.0, 1.0));
+    return mix(vec3(max(rgb.r, max(rgb.g, rgb.b))), rgb, 0.5);
+}
+`;
+
+const reflection = /* glsl */ `
+    float cosine = clamp(abs(dot(normal, geometryViewDir)), 0.0, 1.0);
+    float facing = 1.0 - cosine;
+    vec3 reflected = vec3(0.0);
+    #ifdef USE_ENVMAP
+        reflected = getIBLRadiance(geometryViewDir, normal, 0.0);
+    #endif
+`;
+
+const lens = /* glsl */ `
+    // Clear coatings have little absorption. Use their normal-incidence
+    // opacity as the response exponent and preserve reflected radiance.
+    float coatingAlpha = 0.025 + 0.25 * facing;
+    diffuseColor.a = 1.0 - (1.0 - coatingAlpha) * pow(sharedTransmission, 0.025);
+    outgoingLight = reflected * eyewearCoating(cosine) * (coatingAlpha / diffuseColor.a);
+`;
+
+export function coatLens(material, volume) {
+    material.transparent = true;
+    material.depthWrite = false;
+    material.customProgramCacheKey = () => 'eyewear-lens';
+    material.onBeforeCompile = shader => {
+        // Keep Three's normal handling, filtered environment, tone mapping and output encoding.
+        shader.uniforms.sharedTransmission = volume.sharedTransmission;
+        shader.fragmentShader = 'uniform float sharedTransmission;\n' + coating + shader.fragmentShader.replace(
+            '#include <opaque_fragment>',
+            reflection + lens + '\n#include <opaque_fragment>'
+        );
+    };
+}
