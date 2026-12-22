@@ -324,6 +324,13 @@ const directRay = /* glsl */ `
 
 const refractedRay = /* glsl */ `
     float frostAlpha = material.roughness * material.roughness;
+    bool probeTransmission = useGlassTests && glassTransmissionSource == 1;
+    int rearModel = useGlassTests ? glassRearModel : 0;
+    bool entryReflection = useGlassTests && glassEntryReflection && !forceNativeGlass;
+    vec3 entryF = EnvironmentBRDF(normal, geometryViewDir, material.specularColor,
+                                 material.specularF90, material.roughness);
+    // Preserve the legacy response unless the complete entry interface is requested.
+    if (!entryReflection) entryF *= pow(1.0 - material.roughness, 2.0);
     // Three clamps even polished physical materials to 0.0525 for its environment map.
     int frostCount = material.roughness <= 0.0525 ? 1 : (frostAlpha < 0.09 ? 4 : 10);
     // View-space linear depth is positive in front of the camera. Refine the
@@ -345,23 +352,39 @@ const refractedRay = /* glsl */ `
         }
         vec4 tapRear = rear;
         vec2 tapUV = entryUV;
-        float path = (tapRear.a + entry.z) / max(-ray.z, 0.001);
-        // Reject unrelated surfaces such as the far temple visible through a rim.
-        float maxPath = frameThickness * 6.0;
-        bool validExit = path > 0.0 && path < maxPath && dot(tapRear.xyz, tapRear.xyz) > 0.5;
-        for (int i = 0; i < 2 && validExit; ++i) {
-            vec4 clip = projectionMatrix * vec4(entry + ray * path, 1.0);
-            vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
-            tapUV = uv;
-            tapRear = textureLod(frameBack, uv, 0.0);
-            float nextPath = (tapRear.a + entry.z) / max(-ray.z, 0.001);
-            validExit = all(equal(uv, clamp(uv, 0.0, 1.0))) &&
-                dot(tapRear.xyz, tapRear.xyz) > 0.9 && nextPath > 0.0 && nextPath < maxPath && abs(nextPath - path) < frameThickness;
-            path = nextPath;
+        float path = 0.0;
+        bool validExit = false;
+        vec3 rearOutward = vec3(0.0);
+        int effectiveRearModel = rearModel;
+        if (rearModel == 0) {
+            path = (tapRear.a + entry.z) / max(-ray.z, 0.001);
+            // Reject unrelated surfaces such as the far temple visible through a rim.
+            float maxPath = frameThickness * 6.0;
+            validExit = path > 0.0 && path < maxPath && dot(tapRear.xyz, tapRear.xyz) > 0.5;
+            for (int i = 0; i < 2 && validExit; ++i) {
+                vec4 clip = projectionMatrix * vec4(entry + ray * path, 1.0);
+                vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+                tapUV = uv;
+                tapRear = textureLod(frameBack, uv, 0.0);
+                float nextPath = (tapRear.a + entry.z) / max(-ray.z, 0.001);
+                validExit = all(equal(uv, clamp(uv, 0.0, 1.0))) &&
+                    dot(tapRear.xyz, tapRear.xyz) > 0.9 && nextPath > 0.0 && nextPath < maxPath && abs(nextPath - path) < frameThickness;
+                path = nextPath;
+            }
+            // Keep the measured hit/depth. The parallel-surface test replaces only
+            // the rear interface orientation, including its ray-facing check.
+            rearOutward = parallelRearNormal ? -normalize(normal) : tapRear.xyz;
+            // Probe mode never reveals the scene just because the captured rear
+            // intersection failed. Use the analytic sphere for those fragments.
+            if (probeTransmission && (!validExit || dot(ray, rearOutward) <= 0.0)) {
+                effectiveRearModel = 1;
+            }
         }
-        // Keep the measured hit/depth. The parallel-surface test replaces only
-        // the rear interface orientation, including its ray-facing check.
-        vec3 rearOutward = parallelRearNormal ? -normalize(normal) : tapRear.xyz;
+        if (effectiveRearModel != 0) {
+            validExit = glassShapeExit(effectiveRearModel, normal, ray, path, rearOutward);
+            vec4 clip = projectionMatrix * vec4(entry + ray * path, 1.0);
+            tapUV = clip.w > 0.001 ? clip.xy / clip.w * 0.5 + 0.5 : entryUV;
+        }
         if (!validExit || dot(ray, rearOutward) <= 0.0) continue;
         vec3 inward = -normalize(rearOutward);
         vec3 outsideRay = exitRefractionEnabled ? refract(ray, inward, material.ior) : ray;
@@ -386,7 +409,14 @@ const refractedRay = /* glsl */ `
             vec3 bounce = reflect(ray, inward);
             vec3 nextNormal;
             float distanceInside;
-            if (traceFrame(entry + ray * path, bounce, nextNormal, distanceInside)) {
+            bool bounceHit;
+            if (effectiveRearModel != 0) {
+                // Continue in the same local sphere/slab, not an unrelated captured shell.
+                bounceHit = glassShapeExit(effectiveRearModel, rearOutward, bounce, distanceInside, nextNormal);
+            } else {
+                bounceHit = traceFrame(entry + ray * path, bounce, nextNormal, distanceInside);
+            }
+            if (bounceHit) {
                 vec3 escape = refract(bounce, -nextNormal, material.ior);
                 vec3 remaining = vec3(0.0);
                 #ifdef USE_ENVMAP
@@ -395,7 +425,10 @@ const refractedRay = /* glsl */ `
                 if (dot(escape, escape) > 0.5) {
                     float cosine = clamp(dot(escape, nextNormal), 0.0, 1.0);
                     vec3 fresnel = F_Schlick(material.specularColor, 1.0, cosine);
-                    remaining = mix(exitRadiance(escape, material.roughness, material.ior), remaining, fresnel);
+                    vec3 escapedLight = probeTransmission
+                        ? glassProbeRadiance(escape, nextNormal, material.roughness, material.ior)
+                        : exitRadiance(escape, material.roughness, material.ior);
+                    remaining = mix(escapedLight, remaining, fresnel);
                 }
                 rearReflection = remaining * volumeAttenuation(distanceInside, attenuationColor, attenuationDistance);
                 haveReflection = true;
@@ -407,10 +440,17 @@ const refractedRay = /* glsl */ `
             // Sample the peeled frame at each exit. Preserve screen alignment
             // for polished shells and ease in the displacement for rough ones.
             vec2 sampleUV = mix(entryUV, tapUV, smoothstep(0.0, 0.09, frostAlpha));
-            vec3 background = sceneBehind(sampleUV, material.roughness, material.ior);
+            vec3 background = probeTransmission
+                ? glassProbeRadiance(outsideRay, -inward, material.roughness, material.ior)
+                : sceneBehind(sampleUV, material.roughness, material.ior);
             background *= pow(sharedTransmission, density * (thicknessAttenuationEnabled ? max(path / frameThickness, 1.0) : 1.0));
             // Only light crossing this interface acquires the second glass tint.
-            background *= rearColor(tapUV, tapRear, entry, ray, material.diffuseColor);
+            if (effectiveRearModel != 0) {
+                // No measured rear surface/texture coordinates in the local proxy.
+                if (rearTintEnabled) background *= material.diffuseColor;
+            } else {
+                background *= rearColor(tapUV, tapRear, entry, ray, material.diffuseColor);
+            }
             exitLight = background;
             if (haveReflection && !bypassedTIR) {
                 float cosT = clamp(dot(outsideRay, -inward), 0.0, 1.0);
@@ -420,24 +460,35 @@ const refractedRay = /* glsl */ `
         } else if (haveReflection) {
             exitLight = rearReflection;
         }
-        vec3 entryF = EnvironmentBRDF(normal, geometryViewDir, material.specularColor,
-                                     material.specularF90, material.roughness);
-        // A rough edge stays transparent. Full fresnel would swap it for a mirror rim.
-        entryF *= pow(1.0 - material.roughness, 2.0);
         frostSum += (1.0 - entryF) * exitLight * material.diffuseColor *
             volumeAttenuation(path, attenuationColor, attenuationDistance);
     }
     if (validCount > 0.0) {
         totalDiffuse = frostSum / validCount;
         if (visualizeNativeFallback) usedCustomGlass = true;
+    } else if (probeTransmission && !forceNativeGlass) {
+        // Degenerate proxy ray: use one-interface probe refraction rather than
+        // leaking the scene through a native transmission fallback.
+        vec3 direction = dot(insideRay, insideRay) > 0.5 ? normalize(insideRay) : -normalize(normal);
+        totalDiffuse = (1.0 - entryF) * glassProbeRadiance(direction, -normalize(normal),
+            material.roughness, material.ior) * material.diffuseColor * pow(sharedTransmission, density);
+        if (rearTintEnabled) totalDiffuse *= material.diffuseColor;
+        totalDiffuse *= volumeAttenuation(frameThickness, attenuationColor, attenuationDistance);
+        if (visualizeNativeFallback) usedCustomGlass = true;
     } else {
         #include <transmission_fragment>
         totalDiffuse *= pow(sharedTransmission, density);
         if (visualizeNativeFallback) usedNativeGlass = true;
     }
+    #ifdef USE_ENVMAP
+        // Weight the entry reflection once, independently of ray count, path
+        // attenuation and rear-interface outcomes. The glass tint applies once.
+        if (entryReflection) totalDiffuse += entryF * material.diffuseColor *
+            getIBLRadiance(geometryViewDir, normal, material.roughness);
+    #endif
 `;
 
-export const volumeShader = raySetup + directRay + refractedRay;
+export const volumeShader = raySetup + directRay + '\n    const bool useGlassTests = true;\n' + refractedRay;
 
 // Cycles Layer Weight Facing. cosine is abs(N·V). Blend 0.5 skips the power, matching the unpowered curve.
 export const facingBlendGlsl = /* glsl */ `
@@ -459,7 +510,7 @@ vec3 graphTransparent(PhysicalMaterial material, vec3 normal, vec3 entryTint) {
     ${directRay}
     return straightThrough;
 }
-vec3 graphGlass(PhysicalMaterial material, vec3 normal, vec3 geometryViewDir, vec3 attenuationColor) {
+vec3 graphGlass(PhysicalMaterial material, vec3 normal, vec3 geometryViewDir, vec3 attenuationColor, bool useGlassTests) {
     vec3 entryTint = material.diffuseColor;
     vec3 totalDiffuse = vec3(0.0);
     ${raySetup}
@@ -483,6 +534,9 @@ uniform bool bypassTotalInternalReflection;
 uniform bool parallelRearNormal;
 uniform bool singleRayGlass;
 uniform bool visualizeNativeFallback;
+uniform int glassTransmissionSource; // 0 = scene, 1 = environment
+uniform bool glassEntryReflection;
+uniform int glassRearModel; // 0 = captured, 1 = sphere, 2 = slab
 // Per-fragment flags also cover graphs with more than one Glass node.
 bool usedCustomGlass = false;
 bool usedNativeGlass = false;
@@ -507,6 +561,40 @@ void coneAxes(vec3 dir, out vec3 x, out vec3 y) {
     vec3 up = abs(dir.y) > 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
     x = normalize(cross(up, dir));
     y = cross(dir, x);
+}
+// Analytic local thickness proxy, tangent to the entry surface. All distances
+// are in view-space metres, matching the captured depth. The sphere uses the
+// nominal thickness as diameter; the slab uses it as plane separation.
+bool glassShapeExit(int model, vec3 outward, vec3 ray, out float path, out vec3 exitNormal) {
+    vec3 N = normalize(outward);
+    float cosine = dot(-N, ray);
+    path = 0.0;
+    exitNormal = -N;
+    if (cosine <= 0.0001) return false;
+    if (model == 1) {
+        path = frameThickness * cosine;
+        exitNormal = normalize(N + 2.0 * cosine * ray);
+    } else {
+        // Cap the diagnostic slab path at the existing six-thickness limit.
+        path = frameThickness / max(cosine, 1.0 / 6.0);
+    }
+    return path > 0.0;
+}
+
+// IOR-dependent apparent roughness, inspired by EEVEE's probe refraction.
+// For the dominant direction, softly bias the exit ray towards the normal.
+vec3 glassProbeRadiance(vec3 exitRay, vec3 outward, float roughness, float ior) {
+    #ifdef USE_ENVMAP
+        float blur = roughness * sqrt(clamp(1.0 - 1.0 / max(ior, 1.0), 0.0, 1.0));
+        float m = blur * blur;
+        float smoothness = 1.0 - m;
+        float weight = smoothness * (sqrt(smoothness) + m);
+        vec3 direction = normalize(mix(normalize(outward), normalize(exitRay), weight));
+        // Equal view and normal arguments sample precisely this direction.
+        return getIBLRadiance(direction, direction, blur);
+    #else
+        return vec3(0.0);
+    #endif
 }
 vec3 rearColor(vec2 uv, vec4 surface, vec3 entry, vec3 ray, vec3 constantTint) {
     // Keep the material ID buffer active for independent thickness attenuation.
@@ -638,6 +726,10 @@ export function installVolume(material, volume, program) {
         shader.uniforms.bypassTotalInternalReflection = {value: volume.diagnostics.bypassTIR ?? false};
         shader.uniforms.parallelRearNormal = {value: volume.diagnostics.parallelRearNormal ?? false};
         shader.uniforms.singleRayGlass = {value: volume.diagnostics.singleRayGlass ?? false};
+        shader.uniforms.glassTransmissionSource = {value: volume.diagnostics.glassTransmissionSource === 'environment' ? 1 : 0};
+        shader.uniforms.glassEntryReflection = {value: volume.diagnostics.glassEntryReflection ?? false};
+        shader.uniforms.glassRearModel = {value: volume.diagnostics.glassRearModel === 'sphere' ? 1 :
+            volume.diagnostics.glassRearModel === 'slab' ? 2 : 0};
         shader.uniforms.visualizeNativeFallback = {value: !!volume.diagnostics.visualizeNativeFallback
             && !volume.diagnostics.disabledBsdfs?.includes('Glass')};
         shader.uniforms.rearTintEnabled = volume.rearTintEnabled;

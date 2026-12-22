@@ -736,7 +736,7 @@ test('226588 volume controls are independent and restore default transmission', 
         assert.equal(uniforms.sharedTransmission.value, 0.25);
         assert.equal(uniforms.frameThickness.value, 0.003);
         assert.match(src, /if \(forceNativeGlass\) frostCount = 0;\s+for \(int tap/);
-        assert.match(src, /if \(validCount > 0.0\)[^}]+} else \{\s+#include <transmission_fragment>/);
+        assert.match(src, /if \(validCount > 0.0\)[^}]+} else if \(probeTransmission && !forceNativeGlass\) \{[^}]+} else \{\s+#include <transmission_fragment>/);
         assert.match(src, /if \(!frameOverlapEnabled\) return background;/);
         assert.match(src, /thicknessAttenuationEnabled && matched \? max\(straightPath/);
         assert.match(src, /thicknessAttenuationEnabled \? max\(path \/ frameThickness, 1.0\) : 1.0/);
@@ -745,9 +745,9 @@ test('226588 volume controls are independent and restore default transmission', 
 });
 
 test('Glass ray tests affect only their own uniforms and preserve authored roughness and geometry', async () => {
-    for (const [sku, frameName] of [['226588', 'Transluscent'], ['241189', 'GLTF_Frame']]) {
+    for (const sku of ['226588', '241189']) {
         const root = await fixture(sku);
-        const frame = root.children.find(mesh => mesh.material.name === frameName);
+        const frame = root.children.find(mesh => Object.values(root.resolve(mesh)?.graph.nodes ?? {}).some(n => n.type === 'Glass'));
         const binding = bindModel(root, root.resolve, undefined, root.scaleFactor);
         binding.apply('graph', true, true);
         const baseline = shaderFor(frame.material);
@@ -810,7 +810,7 @@ test('226588 keeps Transparent and Facing independent of Glass roughness', async
         const direct = src.slice(src.indexOf('vec3 entry ='), src.indexOf('float frostAlpha ='));
         assert.match(direct, /vec3 straightThrough = occludedFrame/);
         assert.doesNotMatch(direct, /roughness|frostDisk|refract\(|for \(/);
-        assert.doesNotMatch(src, /glassRear|rearFacing/);
+        assert.doesNotMatch(src, /\bglassRear\b|rearFacing/);
         assert.match(src, /float surfaceNode\d+ = graphFacingBlend\(1\.0 - graphFacing, graphParam\d+\);/);
         assert.equal(src.match(/tap < frostCount/g).length, 1);
     }
@@ -1102,4 +1102,69 @@ test('a standalone Glossy with procedural color expression does not enter the li
     const plan=compileGraph(graph);
     assert.equal(plan.standalone,false);
     assert.match(emitFrame(plan,{},1).combine,/graphHsvToRgb/);
+});
+
+test('Glass probe, entry Fresnel and analytic rear models are independent on both reference assets', async () => {
+    for (const sku of ['226588', '241189']) {
+        const root = await fixture(sku);
+        const frame = root.children.find(mesh => Object.values(root.resolve(mesh)?.graph.nodes ?? {}).some(n => n.type === 'Glass'));
+        assert.ok(frame, 'Glass material present in ' + sku);
+        const binding = bindModel(root, root.resolve, undefined, root.scaleFactor);
+        try {
+            assert.ok(binding.apply('graph', true, true));
+            const baseline = shaderFor(frame.material);
+            const key = frame.material.customProgramCacheKey();
+            const roughness = frame.material.roughness;
+            for (const options of [
+                {glassTransmissionSource: 'environment'}, {glassEntryReflection: true},
+                {glassRearModel: 'sphere'}, {glassRearModel: 'slab'},
+                {glassTransmissionSource: 'environment', glassEntryReflection: true, glassRearModel: 'sphere'},
+                {glassTransmissionSource: 'environment', glassEntryReflection: true, glassRearModel: 'slab', forceNativeGlass: true},
+                {}
+            ]) {
+                assert.ok(binding.apply('graph', true, true, options));
+                const {uniforms, fragmentShader: src} = shaderFor(frame.material);
+                assert.equal(uniforms.glassTransmissionSource.value, options.glassTransmissionSource === 'environment' ? 1 : 0);
+                assert.equal(uniforms.glassEntryReflection.value, options.glassEntryReflection ?? false);
+                assert.equal(uniforms.glassRearModel.value, {sphere: 1, slab: 2}[options.glassRearModel] ?? 0);
+                assert.equal(uniforms.forceNativeGlass.value, options.forceNativeGlass ?? false);
+                assert.equal(frame.material.roughness, roughness);
+                assert.equal(src, baseline.fragmentShader);
+                assert.equal(frame.material.customProgramCacheKey(), key);
+                assert.match(src, /probeTransmission\s*\? glassProbeRadiance\(outsideRay/);
+                assert.match(src, /probeTransmission\s*\? glassProbeRadiance\(escape/);
+                assert.match(src, /if \(probeTransmission && \(!validExit \|\| dot\(ray, rearOutward\) <= 0.0\)\) \{\s*effectiveRearModel = 1;/);
+                assert.match(src, /if \(rearModel == 0\) \{[\s\S]*?textureLod\(frameBack, uv, 0.0\)/);
+                assert.match(src, /glassShapeExit\(effectiveRearModel, normal, ray, path, rearOutward\)/);
+                assert.match(src, /glassShapeExit\(effectiveRearModel, rearOutward, bounce, distanceInside, nextNormal\)/);
+                assert.match(src, /if \(entryReflection\) totalDiffuse \+= entryF \* material.diffuseColor/);
+                assert.match(src, /bool entryReflection = useGlassTests && glassEntryReflection && !forceNativeGlass;/);
+                assert.match(src, /float blur = roughness \* sqrt\(clamp\(1.0 - 1.0 \/ max\(ior, 1.0\)/);
+                assert.match(src, /else if \(probeTransmission && !forceNativeGlass\) \{[^}]*glassProbeRadiance/);
+                assert.doesNotMatch(src, /\bundefined\b/);
+            }
+        } finally { binding.restore(); }
+    }
+});
+
+test('independent Glass closures opt into new controls without changing Principled or Transparent paths', () => {
+    const {node, output} = builder();
+    const glass = node('Glass', {color: [0.7, 0.8, 1], roughness: 0.3, ior: 1.45});
+    const pbr = node('Principled', {transmission: 0.5});
+    const clear = node('Transparent', {color: [1, 1, 1], rearColor: [1, 1, 1]});
+    const graph = output(node('Mix', {factor: 0.5, a: glass, b: node('Mix', {factor: 0.5, a: pbr, b: clear})}));
+    const mesh = new Mesh(undefined, new MeshStandardMaterial());
+    const binding = bindModel(mesh, () => ({graph}));
+    try {
+        assert.ok(binding.apply('graph', true, true, {glassTransmissionSource: 'environment', glassRearModel: 'sphere', glassEntryReflection: true}));
+        const {fragmentShader: src, uniforms} = shaderFor(mesh.material);
+        assert.equal(uniforms.glassTransmissionSource.value, 1);
+        assert.equal(uniforms.glassRearModel.value, 1);
+        assert.equal(uniforms.glassEntryReflection.value, true);
+        assert.match(src, /graphGlass\(glass\d+, normal, geometryViewDir, graphParam\d+, true\)/);
+        assert.match(src, /graphGlass\(pbrGlass\d+,normal,geometryViewDir,vec3\(1.0\),false\)/);
+        const transparent = src.slice(src.indexOf('vec3 graphTransparent('), src.indexOf('vec3 graphGlass('));
+        assert.match(transparent, /textureLod\(transmissionSamplerMap/);
+        assert.doesNotMatch(transparent, /glassTransmissionSource|glassRearModel|glassEntryReflection|glassProbeRadiance/);
+    } finally { binding.restore(); }
 });

@@ -309,6 +309,18 @@
                     <details id="glass-ray-tests">
                         <summary>Glass BSDF settings</summary>
                         <label><input id="native-glass" type="checkbox"> Force native Glass transmission</label>
+                        <label for="glass-transmission-source">Glass transmission source</label>
+                        <select id="glass-transmission-source">
+                            <option value="environment">Environment (HDR)</option>
+                            <option value="scene">Scene</option>
+                        </select>
+                        <label><input id="glass-entry-reflection" type="checkbox" checked> Entry Fresnel reflection</label>
+                        <label for="glass-rear-model">Rear geometry model</label>
+                        <select id="glass-rear-model">
+                            <option value="sphere">Sphere</option>
+                            <option value="slab">Slab</option>
+                            <option value="captured">Captured</option>
+                        </select>
                         <label for="glass-roughness-test">Glass roughness</label>
                         <select id="glass-roughness-test">
                             <option value="">Authored</option>
@@ -325,7 +337,7 @@
                         <label><input id="bypass-tir" type="checkbox"> Bypass total internal reflection</label>
                         <label><input id="parallel-rear-normal" type="checkbox"> Assume parallel rear surface</label>
                         <label><input id="visualize-native-fallback" type="checkbox"> Visualize native fallback</label>
-                        <small>Green = custom, red = native, yellow = both (multiple Glass nodes). Force native bypasses the custom ray tests.</small>
+                        <small>Green = custom (including probe fallback), red = native, yellow = both. Force native overrides these tests. Parallel rear applies only to Captured.</small>
                     </details>
                     <label for="glossy-roughness-test">Glossy roughness</label>
                     <select id="glossy-roughness-test">
@@ -999,6 +1011,9 @@
             const exitFresnel = document.getElementById('exit-fresnel');
             const bsdfTests = [...document.querySelectorAll('input[name="bsdf-test"]')];
             const nativeGlass = document.getElementById('native-glass');
+            const glassTransmissionSource = document.getElementById('glass-transmission-source');
+            const glassEntryReflection = document.getElementById('glass-entry-reflection');
+            const glassRearModel = document.getElementById('glass-rear-model');
             const thicknessAttenuation = document.getElementById('thickness-attenuation');
             const frameOverlap = document.getElementById('frame-overlap');
             const exitRefraction = document.getElementById('exit-refraction');
@@ -1013,12 +1028,15 @@
             exitFresnel.addEventListener('change', applyMode);
             for (const control of [...bsdfTests, glassRoughnessTest, glossyRoughnessTest, nativeGlass,
                 thicknessAttenuation, frameOverlap, exitRefraction, bypassTIR, parallelRearNormal,
-                singleRayGlass, visualizeNativeFallback]) {
+                singleRayGlass, visualizeNativeFallback, glassTransmissionSource, glassEntryReflection, glassRearModel]) {
                 control.addEventListener('change', applyMode);
             }
             document.getElementById('reset-bsdf-tests').addEventListener('click', () => {
                 for (const checkbox of bsdfTests) checkbox.checked = true;
                 nativeGlass.checked = false;
+                glassTransmissionSource.value = 'scene';
+                glassEntryReflection.checked = false;
+                glassRearModel.value = 'captured';
                 thicknessAttenuation.checked = true;
                 frameOverlap.checked = true;
                 exitRefraction.checked = true;
@@ -1060,6 +1078,9 @@
                 try {
                     if (!binding.apply(preferredMode, internalReflection.checked, exitFresnel.checked, {
                         forceNativeGlass: nativeGlass.checked,
+                        glassTransmissionSource: glassTransmissionSource.value,
+                        glassEntryReflection: glassEntryReflection.checked,
+                        glassRearModel: glassRearModel.value,
                         thicknessAttenuation: thicknessAttenuation.checked,
                         frameOverlap: frameOverlap.checked,
                         exitRefraction: exitRefraction.checked,

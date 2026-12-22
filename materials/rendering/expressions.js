@@ -180,7 +180,7 @@ export function expressions(plan, source = {}, scale = 1, bumpGain = 1, diagnost
                 if (p.transmission !== 0) {
                     const g = 'pbrGlass'+n.index;
                     lines.push(`PhysicalMaterial ${g} = material; ${g}.ior = ${ior}; ${g}.roughness = ${rough}; ${g}.diffuseColor = ${base}; ${g}.specularColor = vec3(${f0});`);
-                    lines.push(`${id} += graphGlass(${g},${normal},geometryViewDir,vec3(1.0)) * (1.0-${metal}) * ${trans};`);
+                    lines.push(`${id} += graphGlass(${g},${normal},geometryViewDir,vec3(1.0),false) * (1.0-${metal}) * ${trans};`);
                 }
                 if (p.coat !== 0) lines.push(`${id} = mix(${id}, graphReflection(geometryViewDir,${normal},${param(p.coatRoughness)}), ${param(p.coat)}*mix(0.04,1.0,pow(${facing},5.0)));`);
                 lines.push(`${id} += ${param(p.emission)} * ${param(p.emissionStrength)};`);
@@ -204,7 +204,7 @@ export function expressions(plan, source = {}, scale = 1, bumpGain = 1, diagnost
                     ${g}.roughness = max(0.0525, ${param(diagnostics.glassRoughness ?? p.roughness)});
                     ${g}.diffuseColor = ${param(p.color)};
                     ${g}.specularColor = vec3(pow((${g}.ior - 1.0) / (${g}.ior + 1.0), 2.0));`);
-                emit(`graphGlass(${g}, ${normal}, geometryViewDir, ${param(p.attenuation)})`);
+                emit(`graphGlass(${g}, ${normal}, geometryViewDir, ${param(p.attenuation)}, true)`);
                 if (p.clearcoat !== 0) lines.push(`${id} = mix(${id}, graphReflection(geometryViewDir, ${normal}, ${param(p.coatRoughness)}),
                     ${param(p.clearcoat)} * mix(0.04, 1.0, pow(${facing}, 5.0)));`);
                 break;
