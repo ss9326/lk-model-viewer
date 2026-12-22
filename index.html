@@ -77,6 +77,18 @@
                 font-size: 12px;
             }
 
+            #fps-counter {
+                min-width: 64px;
+                text-align: center;
+                font-size: 14px;
+                white-space: nowrap;
+                font-variant-numeric: tabular-nums;
+                background: rgba(255, 255, 255, 0.35);
+                padding: 4px 6px;
+                border-radius: 6px;
+                margin-top: 8px;
+            }
+
             #controls-toggle {
                 display: block;
                 text-align: center;
@@ -118,6 +130,12 @@
             #exposure-controls {
                 min-width: 125px;
             }
+
+            #bsdf-tests summary { cursor: pointer; }
+            #bsdf-tests label { display: block; margin-top: 5px; }
+            #bsdf-tests select { display: block; width: 100%; }
+            #bsdf-tests button { margin-top: 6px; }
+            #bsdf-tests small { display: block; max-width: 185px; line-height: 1.4; margin-top: 6px; }
 
             .change-button {
                 height: 26px;
@@ -204,6 +222,8 @@
                     gap: 12px;
                     padding: 12px;
                     width: min(92vw, 360px);
+                    max-height: calc(100dvh - 90px);
+                    overflow-y: auto;
                 }
 
                 .test-controls-row {
@@ -219,13 +239,16 @@
                 }
             }
         </style>
-      <script type="module" crossorigin src="/lk-model-viewer/assets/main-C8IQrgu-.js"></script>
+      <script type="module" crossorigin src="/lk-model-viewer/assets/main-D3jrLtaE.js"></script>
     </head>
     <body>
         <div id="test-controls-container" class="is-collapsed">
-            <div class="controls-header">
-                <span>Settings</span>
-                <button id="controls-toggle" type="button" aria-expanded="false">+</button>
+            <div id="test-controls">
+                <div class="controls-header">
+                    <span>Settings</span>
+                    <button id="controls-toggle" type="button" aria-expanded="false">+</button>
+                </div>
+                <span id="fps-counter" title="Rendered frames per second (500 ms average)">— FPS</span>
             </div>
             <div id="model-controls" class="test-controls">
                 <div class="test-controls-row">
@@ -273,7 +296,47 @@
             </div>
             <div id="tint-controls" class="test-controls" hidden>
                 <label><input id="rear-tint" type="checkbox" checked> Rear surface tint</label>
-                <label><input id="internal-reflection" type="checkbox" checked> Internal reflection</label>
+                <details id="bsdf-tests">
+                    <summary>BSDF tests</summary>
+                    <label><input type="checkbox" name="bsdf-test" value="Transparent" checked> Transparent BSDF</label>
+                    <label><input type="checkbox" name="bsdf-test" value="Glass" checked> Glass BSDF</label>
+                    <label><input type="checkbox" name="bsdf-test" value="Glossy" checked> Glossy BSDF</label>
+                    <label><input type="checkbox" name="bsdf-test" value="Emission" checked> Emission</label>
+                    <label><input id="thickness-attenuation" type="checkbox" checked> Thickness attenuation</label>
+                    <label><input id="frame-overlap" type="checkbox" checked> Frame overlap</label>
+                    <details id="glass-ray-tests">
+                        <summary>Glass BSDF settings</summary>
+                        <label><input id="native-glass" type="checkbox"> Force native Glass transmission</label>
+                        <label for="glass-roughness-test">Glass roughness</label>
+                        <select id="glass-roughness-test">
+                            <option value="">Authored</option>
+                            <option value="0">0.0</option>
+                            <option value="0.25">0.25</option>
+                            <option value="0.5">0.5</option>
+                            <option value="0.75">0.75</option>
+                            <option value="1">1.0</option>
+                        </select>
+                        <label><input id="exit-fresnel" type="checkbox" checked> Exit Fresnel</label>
+                        <label><input id="exit-refraction" type="checkbox" checked> Exit refraction</label>
+                        <label><input id="single-ray-glass" type="checkbox" checked> Single-ray Glass</label>
+                        <label><input id="internal-reflection" type="checkbox"> Internal reflection</label>
+                        <label><input id="bypass-tir" type="checkbox"> Bypass total internal reflection</label>
+                        <label><input id="parallel-rear-normal" type="checkbox"> Assume parallel rear surface</label>
+                        <label><input id="visualize-native-fallback" type="checkbox"> Visualize native fallback</label>
+                        <small>Green = custom, red = native, yellow = both (multiple Glass nodes). Force native bypasses the custom ray tests.</small>
+                    </details>
+                    <label for="glossy-roughness-test">Glossy roughness</label>
+                    <select id="glossy-roughness-test">
+                        <option value="">Authored</option>
+                        <option value="0">0.0</option>
+                        <option value="0.25">0.25</option>
+                        <option value="0.5">0.5</option>
+                        <option value="0.75">0.75</option>
+                        <option value="1">1.0</option>
+                    </select>
+                    <small>Glass-containing materials only. Disabled nodes contribute zero; authored Mix factors stay unchanged. All checked restores the full graph.</small>
+                    <button id="reset-bsdf-tests" type="button">Reset BSDF tests</button>
+                </details>
             </div>
         </div>
 
