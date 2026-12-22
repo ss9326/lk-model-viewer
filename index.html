@@ -131,8 +131,8 @@
                 min-width: 125px;
             }
 
-            #bsdf-tests summary { cursor: pointer; }
-            #bsdf-tests label { display: block; margin-top: 5px; }
+            #bsdf-tests summary, #volume-settings summary { cursor: pointer; }
+            #bsdf-tests label, #volume-settings label { display: block; margin-top: 5px; }
             #bsdf-tests select { display: block; width: 100%; }
             #bsdf-tests button { margin-top: 6px; }
             #bsdf-tests small { display: block; max-width: 185px; line-height: 1.4; margin-top: 6px; }
@@ -239,7 +239,7 @@
                 }
             }
         </style>
-      <script type="module" crossorigin src="/lk-model-viewer/assets/main-D3jrLtaE.js"></script>
+      <script type="module" crossorigin src="/lk-model-viewer/assets/main-BNASejCf.js"></script>
     </head>
     <body>
         <div id="test-controls-container" class="is-collapsed">
@@ -295,15 +295,18 @@
                 <span id="exposure-value" class="test-control-value">1.0</span>
             </div>
             <div id="tint-controls" class="test-controls" hidden>
-                <label><input id="rear-tint" type="checkbox" checked> Rear surface tint</label>
+                <details id="volume-settings">
+                    <summary>Volume settings</summary>
+                    <label><input id="rear-tint" type="checkbox" checked> Rear surface tint</label>
+                    <label><input id="thickness-attenuation" type="checkbox" checked> Thickness attenuation</label>
+                    <label><input id="frame-overlap" type="checkbox" checked> Frame overlap</label>
+                </details>
                 <details id="bsdf-tests">
                     <summary>BSDF tests</summary>
                     <label><input type="checkbox" name="bsdf-test" value="Transparent" checked> Transparent BSDF</label>
                     <label><input type="checkbox" name="bsdf-test" value="Glass" checked> Glass BSDF</label>
                     <label><input type="checkbox" name="bsdf-test" value="Glossy" checked> Glossy BSDF</label>
                     <label><input type="checkbox" name="bsdf-test" value="Emission" checked> Emission</label>
-                    <label><input id="thickness-attenuation" type="checkbox" checked> Thickness attenuation</label>
-                    <label><input id="frame-overlap" type="checkbox" checked> Frame overlap</label>
                     <details id="glass-ray-tests">
                         <summary>Glass BSDF settings</summary>
                         <label><input id="native-glass" type="checkbox"> Force native Glass transmission</label>
