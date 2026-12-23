@@ -53,7 +53,7 @@
                 position: absolute;
                 display: flex;
                 align-items: start;
-                flex-direction: row;
+                flex-direction: column;
                 background-color: rgba(104, 104, 104, 0.5);
                 border-radius: 12px;
                 gap: 20px;     
@@ -62,6 +62,10 @@
                 right: auto;
                 top: 12px;
                 z-index: 1;       
+
+                max-height: calc(100dvh - 32px);
+                overflow-y: auto;                
+                box-sizing: border-box;
             }
 
             #test-controls-container.is-collapsed .test-controls {
@@ -239,7 +243,7 @@
                 }
             }
         </style>
-      <script type="module" crossorigin src="/lk-model-viewer/assets/main-BNASejCf.js"></script>
+      <script type="module" crossorigin src="/lk-model-viewer/assets/main-i4fo61Ns.js"></script>
     </head>
     <body>
         <div id="test-controls-container" class="is-collapsed">
@@ -307,9 +311,31 @@
                     <label><input type="checkbox" name="bsdf-test" value="Glass" checked> Glass BSDF</label>
                     <label><input type="checkbox" name="bsdf-test" value="Glossy" checked> Glossy BSDF</label>
                     <label><input type="checkbox" name="bsdf-test" value="Emission" checked> Emission</label>
+                    <details id="transparent-tests">
+                        <summary>Transparent BSDF settings</summary>
+                        <label for="transparent-mode">Transparency mode</label>
+                        <select id="transparent-mode">
+                            <option value="native">Native blending (scalar)</option>                            
+                            <option value="volume">Volume (existing)</option>
+                            <option value="direct">Direct scene</option>
+                        </select>
+                        <small>Direct scene bypasses Transparent volume tint and attenuation. Native blending composites both faces with scalar transmittance; Glass retains its own ray settings.</small>
+                    </details>
                     <details id="glass-ray-tests">
                         <summary>Glass BSDF settings</summary>
-                        <label><input id="native-glass" type="checkbox"> Force native Glass transmission</label>
+                        <label><input id="standard-glass" type="checkbox"> Force Standard Transmission</label>
+                        <label for="glass-transmission-source">Glass transmission source</label>
+                        <select id="glass-transmission-source">
+                            <option value="environment">Environment (HDR)</option>
+                            <option value="scene">Scene</option>
+                        </select>
+                        <label><input id="glass-entry-reflection" type="checkbox" checked> Entry Fresnel reflection</label>
+                        <label for="glass-rear-model">Rear geometry model</label>
+                        <select id="glass-rear-model">
+                            <option value="sphere">Sphere</option>
+                            <option value="slab">Slab</option>
+                            <option value="captured">Captured</option>
+                        </select>
                         <label for="glass-roughness-test">Glass roughness</label>
                         <select id="glass-roughness-test">
                             <option value="">Authored</option>
@@ -326,7 +352,7 @@
                         <label><input id="bypass-tir" type="checkbox"> Bypass total internal reflection</label>
                         <label><input id="parallel-rear-normal" type="checkbox"> Assume parallel rear surface</label>
                         <label><input id="visualize-native-fallback" type="checkbox"> Visualize native fallback</label>
-                        <small>Green = custom, red = native, yellow = both (multiple Glass nodes). Force native bypasses the custom ray tests.</small>
+                        <small>Green = custom (including probe fallback), red = native, yellow = both. Force native overrides these tests. Parallel rear applies only to Captured.</small>
                     </details>
                     <label for="glossy-roughness-test">Glossy roughness</label>
                     <select id="glossy-roughness-test">
