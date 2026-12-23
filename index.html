@@ -318,6 +318,7 @@
                             <option value="volume">Volume (existing)</option>
                             <option value="direct">Direct scene</option>
                         </select>
+                        <label><input id="native-depth-write" type="checkbox" checked> Depth Write (Native blending)</label>
                         <small>Direct scene bypasses Transparent volume tint and attenuation. Native blending composites both faces with scalar transmittance; Glass retains its own ray settings.</small>
                     </details>
                     <details id="glass-ray-tests">
@@ -325,8 +326,8 @@
                         <label><input id="standard-glass" type="checkbox"> Force Standard Transmission</label>
                         <label for="glass-transmission-source">Glass transmission source</label>
                         <select id="glass-transmission-source">
-                            <option value="environment">Environment (HDR)</option>
                             <option value="scene">Scene</option>
+                            <option value="environment">Environment (HDR)</option>
                         </select>
                         <label><input id="glass-entry-reflection" type="checkbox" checked> Entry Fresnel reflection</label>
                         <label for="glass-rear-model">Rear geometry model</label>
@@ -1029,6 +1030,7 @@
             const exitFresnel = document.getElementById('exit-fresnel');
             const bsdfTests = [...document.querySelectorAll('input[name="bsdf-test"]')];
             const transparentMode = document.getElementById('transparent-mode');
+            const nativeDepthWrite = document.getElementById('native-depth-write');
             const standardGlass = document.getElementById('standard-glass');
             const glassTransmissionSource = document.getElementById('glass-transmission-source');
             const glassEntryReflection = document.getElementById('glass-entry-reflection');
@@ -1045,7 +1047,7 @@
             const optionalRoughness = select => select.value === '' ? undefined : Number(select.value);
             internalReflection.addEventListener('change', applyMode);
             exitFresnel.addEventListener('change', applyMode);
-            for (const control of [...bsdfTests, glassRoughnessTest, glossyRoughnessTest, standardGlass, transparentMode,
+            for (const control of [...bsdfTests, glassRoughnessTest, glossyRoughnessTest, standardGlass, transparentMode, nativeDepthWrite,
                 thicknessAttenuation, frameOverlap, exitRefraction, bypassTIR, parallelRearNormal,
                 singleRayGlass, visualizeNativeFallback, glassTransmissionSource, glassEntryReflection, glassRearModel]) {
                 control.addEventListener('change', applyMode);
@@ -1053,8 +1055,9 @@
             document.getElementById('reset-bsdf-tests').addEventListener('click', () => {
                 for (const checkbox of bsdfTests) checkbox.checked = true;
                 transparentMode.value = 'native';
+                nativeDepthWrite.checked = true;
                 standardGlass.checked = false;
-                glassTransmissionSource.value = 'environment';
+                glassTransmissionSource.value = 'scene';
                 glassEntryReflection.checked = false;
                 glassRearModel.value = 'sphere';
                 thicknessAttenuation.checked = true;
@@ -1092,6 +1095,7 @@
                 viewerScene.queueRender();
             });
             function applyMode() {
+                nativeDepthWrite.disabled = transparentMode.value !== 'native';
                 if (!binding) return;
                 binding.setRearTint(rearTint.checked);
                 let active = preferredMode;
@@ -1099,6 +1103,7 @@
                     if (!binding.apply(preferredMode, internalReflection.checked, exitFresnel.checked, {
                         forcestandardGlass: standardGlass.checked,
                         transparentMode: transparentMode.value,
+                        nativeDepthWrite: nativeDepthWrite.checked,
                         glassTransmissionSource: glassTransmissionSource.value,
                         glassEntryReflection: glassEntryReflection.checked,
                         glassRearModel: glassRearModel.value,

@@ -1241,6 +1241,43 @@ test('Transparent BSDF modes isolate scene sampling and framebuffer blending on 
     }
 });
 
+test('Native blending depth write is opt-in and scoped to native graph materials', async () => {
+    for (const sku of ['241189', '246707']) {
+        const root = await fixture(sku);
+        const original = root.children.map(mesh => mesh.material);
+        const binding = bindModel(root, root.resolve, undefined, root.scaleFactor);
+        const state = () => root.children.map(({material: m}) => ({
+            native: m.blending === CustomBlending,
+            depthWrite: m.depthWrite,
+            depthTest: m.depthTest,
+            transparent: m.transparent,
+            shader: fragment(m),
+            cacheKey: m.customProgramCacheKey(),
+        }));
+        const apply = (transparentMode, nativeDepthWrite) => {
+            binding.apply('graph', false, true, {transparentMode, nativeDepthWrite, glassRearModel: 'sphere'});
+            return state();
+        };
+        try {
+            const baseline = apply('native');
+            assert.ok(baseline.some(m => m.native), sku);
+            assert.ok(baseline.some(m => !m.native), sku);
+            for (const m of baseline.filter(m => m.native)) {
+                assert.equal(m.depthWrite, false);
+                assert.equal(m.depthTest, true);
+                assert.equal(m.transparent, true);
+            }
+            assert.deepEqual(apply('native', true), baseline.map(m => m.native ? {...m, depthWrite: true} : m));
+            assert.deepEqual(apply('native', false), baseline);
+            for (const mode of ['direct', 'volume']) {
+                assert.deepEqual(apply(mode, true), apply(mode, false));
+            }
+            binding.apply('original', false, true, {transparentMode: 'native', nativeDepthWrite: true});
+            root.children.forEach((mesh, i) => assert.equal(mesh.material, original[i]));
+        } finally { binding.restore(); }
+    }
+});
+
 test('independent Transparent nodes propagate RGB transmittance through Mix, Add and Bump without changing Principled alpha', () => {
     const {node, output} = builder();
     const clear = node('Transparent', {color:[0.25,0.5,1], rearColor:[0.1,0.2,0.3]});

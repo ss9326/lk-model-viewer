@@ -788,7 +788,7 @@ export function installVolume(material, volume, program) {
     // the actual framebuffer. Draw both faces and test against opaque depth.
     if (nativeBlend) {
         material.transparent = true;
-        material.depthWrite = false;
+        material.depthWrite = !!volume.diagnostics.nativeDepthWrite;
         material.depthTest = true;
         material.side = DoubleSide;
         material.blending = CustomBlending;
