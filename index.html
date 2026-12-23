@@ -398,6 +398,7 @@
     <script type="module">
             import { embeddedGraphs, modelScale, bindModel } from './materials/index.js';
             import { createFpsSampler } from './fps.js';
+            import { reframeLoadedAsset } from './camera-framing.js';
             const skyboxImages = [
                 "static/skybox/bg_offwhite.jpg",
                 "static/skybox/bg_grey.jpg",
@@ -464,6 +465,7 @@
             }
 
             let framing = 0;
+            let selectedLoad;
             async function gltfDocument(url) {
                 const response = await fetch(url);
                 if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -486,13 +488,15 @@
                     console.error('Could not measure frame width', error);
                 }
                 if (request !== framing) return;
-                // Frame the scaled model. Applying the scale after load leaves the
-                // camera on the unscaled bounds and the frame appears tiny.
+                const alreadyLoaded = modelViewer.src === asset.url && modelViewer.loaded;
+                selectedLoad = {asset, request, scale};
+                if (modelViewer.src !== asset.url) modelViewer.cameraTarget = 'auto auto auto';
                 modelViewer.scale = [scale, scale, scale].join(' ');
                 modelName.textContent = asset.name;
                 modelViewer.src = asset.url;
                 modelViewer.poster = posterUrl;
                 modelIndex.textContent = `${currentAsset + 1} / ${assets.length}`;
+                if (alreadyLoaded) void finishAssetLoad(asset.url);
             }
 
             function onModelChangeEvent(next = true) {
@@ -1127,32 +1131,49 @@
                 if (event.target.name === "finish") preferredMode = event.target.value;
                 applyMode();
             });
-            modelViewer.addEventListener('load', async () => {
-                binding?.restore();
-                binding = null;
-                modes.disabled = true;
+            async function finishAssetLoad(url) {
+                const selection = selectedLoad;
+                const isSelected = () => selection === selectedLoad &&
+                    selection.request === framing && selection.asset === assets[currentAsset] &&
+                    selection.asset.url === modelViewer.src;
+                if (!selection || url !== selection.asset.url || !isSelected() || selection.started) return;
                 // The vendored model-viewer exposes its Three scene through the $scene symbol.
                 // Keep private API access here so a viewer upgrade can fail back to the GLB.
                 const key = Object.getOwnPropertySymbols(modelViewer).find(key => key.description === "scene");
                 const scene = modelViewer[key];
+                const gltf = scene?.currentGLTF;
+                if (scene && (scene.url !== url || !gltf || !scene.model)) return;
+                selection.started = true;
+                binding?.restore();
+                binding = null;
+                modes.disabled = true;
                 viewerScene = scene;
                 resetFps();
+                const isCurrent = () => isSelected() && (!scene || (scene.url === url && scene.currentGLTF === gltf));
+                try {
+                    if (!await reframeLoadedAsset(modelViewer, isCurrent)) return;
+                } catch (error) {
+                    console.error("Could not refresh camera framing", error);
+                }
+                if (!isCurrent()) return;
                 if (!scene?.model?.traverse || !scene.queueRender) {
                     showToast("Material overrides unavailable. Showing the original GLB.");
                     return;
                 }
-                const gltf = scene.currentGLTF;
-                const asset = assets[currentAsset];
+                const asset = selection.asset;
                 let resolve;
                 try {
                     resolve = await embeddedGraphs(gltf, asset.name);
                 } catch (error) {
                     console.error("Could not load eyewear graphs", error);
                 }
-                if (scene.currentGLTF !== gltf || asset !== assets[currentAsset]) return;
-                binding = bindModel(scene.model, resolve, scene, modelScale(gltf.parser?.json));
+                if (!isCurrent()) return;
+                binding = bindModel(scene.model, resolve, scene, selection.scale);
                 modes.disabled = false;
                 applyMode();
+            }
+            modelViewer.addEventListener('load', event => {
+                void finishAssetLoad(event.detail.url);
             });
 
             modelViewer.addEventListener('error', (event) => {

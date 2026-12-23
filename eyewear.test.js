@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { MeshStandardMaterial, MeshPhysicalMaterial, Texture, Group, Mesh, ShaderLib, Scene, PerspectiveCamera, FrontSide, BackSide, DoubleSide, CustomBlending, OneFactor, OneMinusSrcAlphaFactor, RepeatWrapping } from 'three';
 import { createFpsSampler } from './fps.js';
+import { reframeLoadedAsset } from './camera-framing.js';
 
 // References are data, so these fixtures can round-trip through JSON.
 // A bare reference selects the primary output. Colors are linear RGB.
@@ -1431,4 +1432,44 @@ test('capture planning preserves independent Principled transmission and unions 
         assert.equal(first.material.transmission,1);
         assert.equal(second.material.transmission,1);
     } finally { mixed.restore(); }
+});
+
+test('asset framing is refreshed after the automatic target update, then the camera jumps', async () => {
+    const calls = [];
+    let settleTarget;
+    let target = 'previous asset';
+    const viewer = {
+        updateComplete: new Promise(resolve => { settleTarget = resolve; }),
+        async updateFraming() {
+            assert.equal(target, 'new bottom target');
+            calls.push('frame');
+        },
+        jumpCameraToGoal() { calls.push('jump'); }
+    };
+    const pending = reframeLoadedAsset(viewer, () => true);
+    assert.deepEqual(calls, []);
+    target = 'new bottom target';
+    settleTarget();
+    assert.equal(await pending, true);
+    assert.deepEqual(calls, ['frame', 'jump']);
+});
+
+test('superseded asset framing does not update or jump the next camera', async () => {
+    let current = true;
+    const calls = [];
+    let settleTarget;
+    const viewer = {
+        updateComplete: new Promise(resolve => { settleTarget = resolve; }),
+        async updateFraming() { calls.push('frame'); current = false; },
+        jumpCameraToGoal() { calls.push('jump'); }
+    };
+    const first = reframeLoadedAsset(viewer, () => current);
+    current = false;
+    settleTarget();
+    assert.equal(await first, false);
+    assert.deepEqual(calls, []);
+
+    current = true;
+    assert.equal(await reframeLoadedAsset(viewer, () => current), false);
+    assert.deepEqual(calls, ['frame']);
 });
