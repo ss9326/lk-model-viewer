@@ -3,7 +3,7 @@ import { compileGraph } from '../graph/compiler.js';
 import { isBsdfDiagnostic } from '../diagnostics.js';
 import { emitFrame, bumpGain } from './shader-builder.js';
 import { gradientCoating, clearPad, coatLens } from './coating.js';
-import { installVolume } from './volume.js';
+import { installVolume, volumeRequirements } from './volume.js';
 import { materialTextures } from './textures.js';
 import { nativePrincipled } from './native.js';
 
@@ -73,7 +73,7 @@ export function graphMaterial(source, {graph, textures}, scale, Physical, volume
     // A double-sided transmissive material would shade the exit twice.
     if (scale !== 1 && plan.volume) m.side = FrontSide;
     const program = emitFrame(plan, maps, scale, diagnostics);
-    const key = JSON.stringify(['graph', program.declarations, program.tint, program.combine]);
+    const key = JSON.stringify(['graph', program.declarations, program.tint, program.combine, program.transparentMode]);
     if (!plan.volume) {
         m.customProgramCacheKey = () => key;
         m.onBeforeCompile = shader => {
@@ -86,7 +86,8 @@ export function graphMaterial(source, {graph, textures}, scale, Physical, volume
         return m;
     }
     installVolume(m, volume, {
-        ...program, scale, pattern: !plan.independent && !!texture,
+        ...program, scale, requirements: volumeRequirements(plan, volume.diagnostics, program.transparentMode, !!volume.front),
+        pattern: !plan.independent && !!texture,
         captureTint: !plan.independent && (!!texture || transparent?.captureTint),
         // Structural key covers emitted code, never uniform values or SKU names.
         key

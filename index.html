@@ -53,7 +53,7 @@
                 position: absolute;
                 display: flex;
                 align-items: start;
-                flex-direction: row;
+                flex-direction: column;
                 background-color: rgba(104, 104, 104, 0.5);
                 border-radius: 12px;
                 gap: 20px;     
@@ -62,6 +62,10 @@
                 right: auto;
                 top: 12px;
                 z-index: 1;       
+
+                max-height: calc(100dvh - 32px);
+                overflow-y: auto;                
+                box-sizing: border-box;
             }
 
             #test-controls-container.is-collapsed .test-controls {
@@ -306,9 +310,19 @@
                     <label><input type="checkbox" name="bsdf-test" value="Glass" checked> Glass BSDF</label>
                     <label><input type="checkbox" name="bsdf-test" value="Glossy" checked> Glossy BSDF</label>
                     <label><input type="checkbox" name="bsdf-test" value="Emission" checked> Emission</label>
+                    <details id="transparent-tests">
+                        <summary>Transparent BSDF settings</summary>
+                        <label for="transparent-mode">Transparency mode</label>
+                        <select id="transparent-mode">
+                            <option value="native">Native blending (scalar)</option>                            
+                            <option value="volume">Volume (existing)</option>
+                            <option value="direct">Direct scene</option>
+                        </select>
+                        <small>Direct scene bypasses Transparent volume tint and attenuation. Native blending composites both faces with scalar transmittance; Glass retains its own ray settings.</small>
+                    </details>
                     <details id="glass-ray-tests">
                         <summary>Glass BSDF settings</summary>
-                        <label><input id="native-glass" type="checkbox"> Force native Glass transmission</label>
+                        <label><input id="standard-glass" type="checkbox"> Force Standard Transmission</label>
                         <label for="glass-transmission-source">Glass transmission source</label>
                         <select id="glass-transmission-source">
                             <option value="environment">Environment (HDR)</option>
@@ -1010,7 +1024,8 @@
             const internalReflection = document.getElementById('internal-reflection');
             const exitFresnel = document.getElementById('exit-fresnel');
             const bsdfTests = [...document.querySelectorAll('input[name="bsdf-test"]')];
-            const nativeGlass = document.getElementById('native-glass');
+            const transparentMode = document.getElementById('transparent-mode');
+            const standardGlass = document.getElementById('standard-glass');
             const glassTransmissionSource = document.getElementById('glass-transmission-source');
             const glassEntryReflection = document.getElementById('glass-entry-reflection');
             const glassRearModel = document.getElementById('glass-rear-model');
@@ -1026,17 +1041,18 @@
             const optionalRoughness = select => select.value === '' ? undefined : Number(select.value);
             internalReflection.addEventListener('change', applyMode);
             exitFresnel.addEventListener('change', applyMode);
-            for (const control of [...bsdfTests, glassRoughnessTest, glossyRoughnessTest, nativeGlass,
+            for (const control of [...bsdfTests, glassRoughnessTest, glossyRoughnessTest, standardGlass, transparentMode,
                 thicknessAttenuation, frameOverlap, exitRefraction, bypassTIR, parallelRearNormal,
                 singleRayGlass, visualizeNativeFallback, glassTransmissionSource, glassEntryReflection, glassRearModel]) {
                 control.addEventListener('change', applyMode);
             }
             document.getElementById('reset-bsdf-tests').addEventListener('click', () => {
                 for (const checkbox of bsdfTests) checkbox.checked = true;
-                nativeGlass.checked = false;
-                glassTransmissionSource.value = 'scene';
+                transparentMode.value = 'native';
+                standardGlass.checked = false;
+                glassTransmissionSource.value = 'environment';
                 glassEntryReflection.checked = false;
-                glassRearModel.value = 'captured';
+                glassRearModel.value = 'sphere';
                 thicknessAttenuation.checked = true;
                 frameOverlap.checked = true;
                 exitRefraction.checked = true;
@@ -1062,7 +1078,7 @@
             setInterval(() => {
                 const count = modelViewer.loaded && !document.hidden ? viewerScene?.renderCount : null;
                 const fps = sampleFps(count, performance.now());
-                const label = fps === null ? '— FPS' : fps === 0 ? 'Idle' : fps + ' FPS';
+                const label = fps === null || fps === 0 ? '— FPS' : fps + ' FPS';
                 if (fpsCounter.textContent !== label) fpsCounter.textContent = label;
             }, 500);
             document.addEventListener('visibilitychange', resetFps);
@@ -1077,7 +1093,8 @@
                 let active = preferredMode;
                 try {
                     if (!binding.apply(preferredMode, internalReflection.checked, exitFresnel.checked, {
-                        forceNativeGlass: nativeGlass.checked,
+                        forcestandardGlass: standardGlass.checked,
+                        transparentMode: transparentMode.value,
                         glassTransmissionSource: glassTransmissionSource.value,
                         glassEntryReflection: glassEntryReflection.checked,
                         glassRearModel: glassRearModel.value,

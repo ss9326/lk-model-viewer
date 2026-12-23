@@ -1,16 +1,41 @@
-import { BackSide, FrontSide, HalfFloatType, LinearFilter } from 'three/src/constants.js';
+import { BackSide, FrontSide, DoubleSide, HalfFloatType, LinearFilter, CustomBlending, OneFactor, OneMinusSrcAlphaFactor, AddEquation } from 'three/src/constants.js';
 import { WebGLRenderTarget } from 'three/src/renderers/WebGLRenderTarget.js';
 import { ShaderMaterial } from 'three/src/materials/ShaderMaterial.js';
 import { Scene } from 'three/src/scenes/Scene.js';
 import { Vector2 } from 'three/src/math/Vector2.js';
 import { Vector4 } from 'three/src/math/Vector4.js';
 import { Color } from 'three/src/math/Color.js';
+import { isBsdfDisabled } from '../diagnostics.js';
+
+// Derive dependencies from the actual graph, not just the selected UI mode.
+// Principled transmission/alpha and Diffuse opacity retain their legacy paths.
+export function volumeRequirements(plan, diagnostics, mode, internalReflection) {
+    const active = type => plan.order.some(n => n.type === type && !isBsdfDisabled(plan, diagnostics, n));
+    const clear = active('Transparent');
+    const glass = active('Glass');
+    const principledGlass = plan.order.some(n => n.type === 'Principled' && n.inputs.transmission !== 0);
+    const legacyClear = (clear && mode === 'volume') || plan.order.some(n =>
+        (n.type === 'Principled' && n.inputs.alpha !== 1) ||
+        (n.type === 'Diffuse' && n.inputs.opacity !== 1));
+    const analytic = ['sphere', 'slab'].includes(diagnostics.glassRearModel);
+    const probe = diagnostics.glassTransmissionSource === 'environment';
+    const native = !!diagnostics.forceNativeGlass;
+    const captured = !native && (principledGlass || (glass && !analytic));
+    const sceneGlass = principledGlass || (glass && (native || !probe));
+    return {
+        rear: legacyClear || captured,
+        front: captured && internalReflection,
+        beyond: (diagnostics.frameOverlap ?? true) &&
+            (legacyClear || (!native && (principledGlass || (glass && !probe)))),
+        scene: legacyClear || (clear && mode === 'direct') || sceneGlass
+    };
+}
 
 // Only draw the static acetate groups. Keep the viewer's scene, lights and shadow
 // receivers out of this pass, and share its geometry and current world transforms.
-export function captureFrameSurfaces(scene, meshes, { frames, rear, front, rearTint, beyond }) {
+export function captureFrameSurfaces(scene, meshes, { frames, rear, front, rearTint, beyond, capture }) {
     const pass = new Scene();
-    const back = new ShaderMaterial({
+    const back = capture.rear ? new ShaderMaterial({
         side: BackSide,
         vertexShader: `
             varying vec3 outward;
@@ -67,11 +92,11 @@ export function captureFrameSurfaces(scene, meshes, { frames, rear, front, rearT
                     #endif
                 #endif
             }`
-    });
+    }) : null;
     // 246707 has one UV0 pattern shared by both temples. Capture it alongside
     // depth and normals in the same draw, leaving other SKUs single-target.
     let temple;
-    if (rearTint) {
+    if (back && rearTint) {
         back.defines.CAPTURE_TINT = 1;
         const patterned = [...frames].find(m => m.map);
         if (patterned) {
@@ -100,7 +125,7 @@ export function captureFrameSurfaces(scene, meshes, { frames, rear, front, rearT
         if (!materials.some(m => frames.has(m))) continue;
         const slots = materials.map(m => {
             if (!frames.has(m)) return undefined;
-            return captureFor(m);
+            return back ? captureFor(m) : m;
         });
         const proxy = new mesh.constructor(mesh.geometry, Array.isArray(mesh.material) ? slots : slots[0]);
         proxy.matrixAutoUpdate = false;
@@ -112,18 +137,18 @@ export function captureFrameSurfaces(scene, meshes, { frames, rear, front, rearT
     }
     if (!pairs.length) {
         temple?.dispose();
-        back.dispose();
+        back?.dispose();
         return;
     }
 
     const options = {
         type: HalfFloatType, minFilter: LinearFilter, magFilter: LinearFilter
     };
-    const target = new WebGLRenderTarget(1, 1, {...options, count: rearTint ? 2 : 1});
+    const target = capture.rear ? new WebGLRenderTarget(1, 1, {...options, count: rearTint ? 2 : 1}) : null;
     // Two front-face layers. The transmission buffer omits every transmissive
     // mesh, so the second layer is what the near temple can see through itself.
-    const nearTarget = new WebGLRenderTarget(1, 1, options);
-    const beyondTarget = new WebGLRenderTarget(1, 1, options);
+    const nearTarget = capture.beyond ? new WebGLRenderTarget(1, 1, options) : null;
+    const beyondTarget = capture.beyond ? new WebGLRenderTarget(1, 1, options) : null;
     const peelSize = new Vector2(1, 1);
     const colorVertex = `
         varying float depth;
@@ -183,20 +208,20 @@ export function captureFrameSurfaces(scene, meshes, { frames, rear, front, rearT
         return colorMaterials.get(m);
     }
     const colorSlots = (materials, kind) => materials.map(m => m && colorFor(m)[kind]);
-    for (const pair of pairs) {
+    if (capture.beyond) for (const pair of pairs) {
         const list = Array.isArray(pair.mesh.material);
         pair.near = list ? colorSlots(pair.framed, 'near') : colorSlots(pair.framed, 'near')[0];
         pair.peel = list ? colorSlots(pair.framed, 'peel') : colorSlots(pair.framed, 'peel')[0];
     }
-    const frontTarget = front && new WebGLRenderTarget(1, 1, options);
-    const frontMaterial = front && back.clone();
+    const frontTarget = capture.front ? new WebGLRenderTarget(1, 1, options) : null;
+    const frontMaterial = capture.front ? back.clone() : null;
     if (frontMaterial) {
         frontMaterial.side = FrontSide;
         delete frontMaterial.defines.CAPTURE_TINT;
     }
     // A global override would erase the grooves on the internal bounce pass.
     const frontBumps = new Map();
-    if (front && bumps.size) {
+    if (capture.front && bumps.size) {
         for (const capture of bumps.values()) {
             const entry = frontMaterial.clone();
             entry.defines.USE_BUMPMAP = 1;
@@ -229,25 +254,33 @@ export function captureFrameSurfaces(scene, meshes, { frames, rear, front, rearT
             mesh.traverseAncestors(parent => { if (!parent.visible) proxy.visible = false; });
         }
         renderer.getCurrentViewport(viewport);
-        target.setSize(Math.max(1, viewport.z), Math.max(1, viewport.w));
-        nearTarget.setSize(target.width, target.height);
-        beyondTarget.setSize(target.width, target.height);
-        peelSize.set(target.width, target.height);
+        const width = Math.max(1, viewport.z), height = Math.max(1, viewport.w);
+        target?.setSize(width, height);
+        nearTarget?.setSize(width, height);
+        beyondTarget?.setSize(width, height);
+        peelSize.set(width, height);
         renderer.getClearColor(clearColor);
         const alpha = renderer.getClearAlpha();
         try {
-            renderer.setRenderTarget(target);
             renderer.setClearColor(0, 0);
-            renderer.render(pass, camera);
-            for (const pair of pairs) pair.proxy.material = pair.near;
-            renderer.setRenderTarget(nearTarget);
-            renderer.render(pass, camera);
-            for (const pair of pairs) pair.proxy.material = pair.peel;
-            renderer.setRenderTarget(beyondTarget);
-            renderer.render(pass, camera);
-            for (const pair of pairs) pair.proxy.material = pair.back;
-            if (front) {
-                frontTarget.setSize(target.width, target.height);
+            if (target) {
+                renderer.setRenderTarget(target);
+                renderer.render(pass, camera);
+                rear.value = target.texture;
+                if (rearTint) rearTint.value = target.textures[1];
+            }
+            if (beyondTarget) {
+                for (const pair of pairs) pair.proxy.material = pair.near;
+                renderer.setRenderTarget(nearTarget);
+                renderer.render(pass, camera);
+                for (const pair of pairs) pair.proxy.material = pair.peel;
+                renderer.setRenderTarget(beyondTarget);
+                renderer.render(pass, camera);
+                beyond.value = beyondTarget.texture;
+                for (const pair of pairs) pair.proxy.material = pair.back;
+            }
+            if (frontTarget) {
+                frontTarget.setSize(width, height);
                 if (frontBumps.size) {
                     for (const pair of pairs) pair.proxy.material = pair.front;
                 } else pass.overrideMaterial = frontMaterial;
@@ -255,9 +288,6 @@ export function captureFrameSurfaces(scene, meshes, { frames, rear, front, rearT
                 renderer.render(pass, camera);
                 front.value = frontTarget.texture;
             }
-            rear.value = target.texture;
-            if (beyond) beyond.value = beyondTarget.texture;
-            if (rearTint) rearTint.value = target.textures[1];
         } finally {
             for (const pair of pairs) pair.proxy.material = pair.back;
             pass.overrideMaterial = null;
@@ -280,11 +310,11 @@ export function captureFrameSurfaces(scene, meshes, { frames, rear, front, rearT
             entry.peel.dispose();
         }
         frontMaterial?.dispose();
-        nearTarget.dispose();
-        beyondTarget.dispose();
-        target.dispose();
+        nearTarget?.dispose();
+        beyondTarget?.dispose();
+        target?.dispose();
         temple?.dispose();
-        back.dispose();
+        back?.dispose();
     };
 }
 
@@ -292,7 +322,7 @@ const raySetup = /* glsl */ `
     vec3 entry = -vViewPosition;
     vec4 entryClip = projectionMatrix * vec4(entry, 1.0);
     vec2 entryUV = entryClip.xy / entryClip.w * 0.5 + 0.5;
-    vec4 rear = textureLod(frameBack, entryUV, 0.0);
+    vec4 rear = frameRearEnabled ? textureLod(frameBack, entryUV, 0.0) : vec4(0.0);
     // One shared control. Clear acetate responds in proportion to its
     // authored tint, while dark or patterned materials use full strength.
     float density = clamp((1.0 - min(entryTint.r, min(entryTint.g, entryTint.b))) / 0.5, 0.025, 1.0);
@@ -315,9 +345,13 @@ const directRay = /* glsl */ `
         #else
             const float expectedPart = 1.0;
         #endif
-        matched = matched && abs(textureLod(frameTint, uv, 0.0).a - expectedPart) < 0.05;
+        matched = matched && frameRearEnabled && abs(textureLod(frameTint, uv, 0.0).a - expectedPart) < 0.05;
     #endif
-    vec3 straightThrough = occludedFrame(textureLod(transmissionSamplerMap, uv, 0.0).rgb, uv);
+    #ifdef USE_TRANSMISSION
+        vec3 straightThrough = occludedFrame(textureLod(transmissionSamplerMap, uv, 0.0).rgb, uv);
+    #else
+        vec3 straightThrough = vec3(0.0);
+    #endif
     straightThrough *= pow(sharedTransmission, density * (thicknessAttenuationEnabled && matched ? max(straightPath / frameThickness, 1.0) : 1.0));
     straightThrough *= rearColor(uv, rear, entry, direction, entryTint);
 `;
@@ -365,7 +399,7 @@ const refractedRay = /* glsl */ `
                 vec4 clip = projectionMatrix * vec4(entry + ray * path, 1.0);
                 vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
                 tapUV = uv;
-                tapRear = textureLod(frameBack, uv, 0.0);
+                tapRear = frameRearEnabled ? textureLod(frameBack, uv, 0.0) : vec4(0.0);
                 float nextPath = (tapRear.a + entry.z) / max(-ray.z, 0.001);
                 validExit = all(equal(uv, clamp(uv, 0.0, 1.0))) &&
                     dot(tapRear.xyz, tapRear.xyz) > 0.9 && nextPath > 0.0 && nextPath < maxPath && abs(nextPath - path) < frameThickness;
@@ -488,7 +522,13 @@ const refractedRay = /* glsl */ `
     #endif
 `;
 
-export const volumeShader = raySetup + directRay + '\n    const bool useGlassTests = true;\n' + refractedRay;
+const glassRay = '\n    const bool useGlassTests = true;\n' + refractedRay;
+export const volumeShader = raySetup + directRay + glassRay;
+function volumeShaderFor(mode) {
+    if (mode === 'direct') return raySetup + '\n vec3 straightThrough = graphDirectScene();\n' + glassRay;
+    if (mode === 'native') return raySetup + glassRay;
+    return volumeShader;
+}
 
 // Cycles Layer Weight Facing. cosine is abs(N·V). Blend 0.5 skips the power, matching the unpowered curve.
 export const facingBlendGlsl = /* glsl */ `
@@ -524,6 +564,20 @@ export const volumeFunctions = /* glsl */ `
 uniform highp sampler2D frameBack;
 uniform highp sampler2D frameBeyond;
 uniform float frameThickness;
+uniform bool frameRearEnabled;
+uniform bool frameFrontEnabled;
+
+// The environment-only path still uses Beer's law and screen projection,
+// but does not need Three's transmission sampler or its render pass.
+#ifndef USE_TRANSMISSION
+    uniform mat4 projectionMatrix;
+    uniform float attenuationDistance;
+    uniform vec3 attenuationColor;
+    vec3 volumeAttenuation(float distanceInside, vec3 color, float distanceLimit) {
+        if (isinf(distanceLimit)) return vec3(1.0);
+        return exp(log(color) / distanceLimit * distanceInside);
+    }
+#endif
 
 uniform bool rearTintEnabled;
 uniform bool forceNativeGlass;
@@ -544,6 +598,16 @@ uniform float sharedTransmission;
 #ifdef LUMI_TINT
 uniform highp sampler2D frameTint;
 #endif
+// Undistorted scene lookup, deliberately without rear tint or attenuation.
+vec3 graphDirectScene() {
+    vec4 clip = projectionMatrix * vec4(-vViewPosition, 1.0);
+    vec2 uv = clamp(clip.xy / clip.w * 0.5 + 0.5, 0.0, 1.0);
+    #ifdef USE_TRANSMISSION
+        return textureLod(transmissionSamplerMap, uv, 0.0).rgb;
+    #else
+        return vec3(0.0);
+    #endif
+}
 vec2 frostDisk(int tap) {
     // Center, three inner samples and a staggered outer hexagon.
     if (tap == 1) return vec2(1.0, 0.0);
@@ -598,7 +662,7 @@ vec3 glassProbeRadiance(vec3 exitRay, vec3 outward, float roughness, float ior) 
 }
 vec3 rearColor(vec2 uv, vec4 surface, vec3 entry, vec3 ray, vec3 constantTint) {
     // Keep the material ID buffer active for independent thickness attenuation.
-    if (!rearTintEnabled) return vec3(1.0);
+    if (!rearTintEnabled || !frameRearEnabled) return vec3(1.0);
     float span = surface.a + entry.z;
     if (span <= 0.0 || span > 6.0 * frameThickness ||
         dot(surface.xyz, surface.xyz) < 0.9 || dot(ray, surface.xyz) <= 0.0) return vec3(1.0);
@@ -625,7 +689,11 @@ vec3 occludedFrame(vec3 background, vec2 uv) {
 vec3 sceneBehind(vec2 uv, float blur, float rayIOR) {
     float alpha = blur * blur;
     float iorScale = max(clamp(rayIOR * 2.0 - 2.0, 0.0, 1.0), 1e-4);
-    vec3 background = getTransmissionSample(clamp(uv, 0.0, 1.0), min(alpha / iorScale, 1.0), rayIOR).rgb;
+    #ifdef USE_TRANSMISSION
+        vec3 background = getTransmissionSample(clamp(uv, 0.0, 1.0), min(alpha / iorScale, 1.0), rayIOR).rgb;
+    #else
+        vec3 background = vec3(0.0);
+    #endif
     return occludedFrame(background, uv);
 }
 vec3 exitRadiance(vec3 outsideRay, float blur, float rayIOR) {
@@ -640,7 +708,11 @@ vec3 exitRadiance(vec3 outsideRay, float blur, float rayIOR) {
     // The environment sample below keeps the unsquared slider.
     float alpha = blur * blur;
     float iorScale = max(clamp(rayIOR * 2.0 - 2.0, 0.0, 1.0), 1e-4);
-    vec3 background = getTransmissionSample(clamp(uv, 0.0, 1.0), min(alpha / iorScale, 1.0), rayIOR).rgb;
+    #ifdef USE_TRANSMISSION
+        vec3 background = getTransmissionSample(clamp(uv, 0.0, 1.0), min(alpha / iorScale, 1.0), rayIOR).rgb;
+    #else
+        vec3 background = vec3(0.0);
+    #endif
     #ifdef USE_ENVMAP
         // With view and normal aligned the reflected direction is the ray itself.
         vec3 offscreen = getIBLRadiance(outsideRay, outsideRay, blur);
@@ -655,6 +727,7 @@ uniform highp sampler2D frameFront;
 // The visible shell spans [front depth, back depth]. A positive gap is
 // inside. Reject silhouettes, depth discontinuities and overlapping parts.
 bool frameGap(vec3 point, out float gap, out vec3 outward) {
+    if (!frameFrontEnabled) return false;
     vec4 clip = projectionMatrix * vec4(point, 1.0);
     vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
     if (clip.w <= 0.0 || any(notEqual(uv, clamp(uv, 0.0, 1.0)))) return false;
@@ -701,12 +774,28 @@ bool traceFrame(vec3 start, vec3 ray, out vec3 outward, out float travel) {
 `;
 
 export function installVolume(material, volume, program) {
-    const {scale, pattern, captureTint, key, tint, combine, uniforms, declarations = ''} = program;
+    const {scale, pattern, captureTint, key, tint, combine, uniforms, requirements, declarations = ''} = program;
     volume.frames.add(material);
+    for (const kind of ['rear', 'front', 'beyond']) volume.capture[kind] ||= requirements[kind];
+    if (!requirements.scene) volume.sceneFree.add(material);
     if (captureTint) {
-        volume.rearTint ??= {value: null};
+        if (requirements.rear) volume.rearTint ??= {value: null};
         material.defines.LUMI_TINT = 1;
         if (pattern) material.defines.LUMI_PATTERN = 1;
+    }
+    const nativeBlend = program.transparentMode === 'native';
+    // Retain transmission capture for Glass, but composite Transparent against
+    // the actual framebuffer. Draw both faces and test against opaque depth.
+    if (nativeBlend) {
+        material.transparent = true;
+        material.depthWrite = false;
+        material.depthTest = true;
+        material.side = DoubleSide;
+        material.blending = CustomBlending;
+        material.blendEquation = material.blendEquationAlpha = AddEquation;
+        material.blendSrc = material.blendSrcAlpha = OneFactor;
+        material.blendDst = material.blendDstAlpha = OneMinusSrcAlphaFactor;
+        material.premultipliedAlpha = false;
     }
     material.transmission = 1;
     material.thickness = 0.003 / scale;
@@ -718,10 +807,17 @@ export function installVolume(material, volume, program) {
         Object.assign(shader.uniforms, uniforms);
         program.prepare?.(shader);
         shader.uniforms.frameBack = volume.rear;
+        shader.uniforms.frameRearEnabled = {value: requirements.rear};
+        shader.uniforms.frameFrontEnabled = {value: requirements.front};
+        if (material.transmission === 0) {
+            // Three only refreshes these uniforms for transmissive materials.
+            shader.uniforms.attenuationColor = {value: material.attenuationColor};
+            shader.uniforms.attenuationDistance = {value: material.attenuationDistance};
+        }
         shader.uniforms.frameBeyond = volume.beyond;
         shader.uniforms.forceNativeGlass = {value: volume.diagnostics.forceNativeGlass ?? false};
         shader.uniforms.thicknessAttenuationEnabled = {value: volume.diagnostics.thicknessAttenuation ?? true};
-        shader.uniforms.frameOverlapEnabled = {value: volume.diagnostics.frameOverlap ?? true};
+        shader.uniforms.frameOverlapEnabled = {value: requirements.beyond};
         shader.uniforms.exitRefractionEnabled = {value: volume.diagnostics.exitRefraction ?? true};
         shader.uniforms.bypassTotalInternalReflection = {value: volume.diagnostics.bypassTIR ?? false};
         shader.uniforms.parallelRearNormal = {value: volume.diagnostics.parallelRearNormal ?? false};
@@ -734,7 +830,7 @@ export function installVolume(material, volume, program) {
             && !volume.diagnostics.disabledBsdfs?.includes('Glass')};
         shader.uniforms.rearTintEnabled = volume.rearTintEnabled;
         shader.uniforms.sharedTransmission = volume.sharedTransmission;
-        if (captureTint) shader.uniforms.frameTint = volume.rearTint;
+        if (captureTint) shader.uniforms.frameTint = volume.rearTint ?? {value: null};
         shader.uniforms.frameThickness = {value: 0.003};
         if (volume.front) shader.uniforms.frameFront = volume.front;
         shader.fragmentShader = shader.fragmentShader.replace(
@@ -745,9 +841,11 @@ export function installVolume(material, volume, program) {
         ).replace(
             '#include <transmission_fragment>',
             program.evaluate ?? `vec3 entryTint = ${tint};
-            ${volumeShader}
+            ${volumeShaderFor(program.transparentMode)}
             ${combine}
-            material.transmissionAlpha = 1.0;`
+            #ifdef USE_TRANSMISSION
+                material.transmissionAlpha = 1.0;
+            #endif`
         ).replace(
             // Insert helpers last. They contain their own transmission fallback.
             '#include <transmission_pars_fragment>',
@@ -765,5 +863,22 @@ export function installVolume(material, volume, program) {
                     : vec3(0.1, 0.85, 0.25);
             }`
         );
+        if (nativeBlend) {
+            // WebGL's ordinary blend factors support scalar transmittance.
+            // Keep RGB in the closure tree, reduce only at the framebuffer boundary.
+            // In display space map unassociated radiance, then associate it once;
+            // this is exact for neutral T in a linear, non-tone-mapped target.
+            shader.fragmentShader = shader.fragmentShader.replace(
+                '#include <opaque_fragment>',
+                `#ifdef USE_CLEARCOAT
+                    graphTransmittance *= (1.0 - material.clearcoat * Fcc);
+                #endif
+                float graphOpacity = 1.0 - clamp(dot(graphTransmittance, vec3(1.0/3.0)), 0.0, 1.0);
+                gl_FragColor = vec4(graphOpacity > 1e-6 ? outgoingLight / graphOpacity : outgoingLight, graphOpacity);`
+            ).replace(
+                '#include <premultiplied_alpha_fragment>',
+                'if (graphOpacity > 1e-6) gl_FragColor.rgb *= graphOpacity;'
+            );
+        }
     };
 }

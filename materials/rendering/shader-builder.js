@@ -1,7 +1,7 @@
 import { facingBlendGlsl } from './volume.js';
 import { expressions } from './expressions.js';
 import { Vector3 } from 'three/src/math/Vector3.js';
-import { isBsdfDisabled } from '../diagnostics.js';
+import { isBsdfDisabled, transparentMode } from '../diagnostics.js';
 
 // Renderer-wide calibration, independent of Blender-authored inputs.
 export const bumpGain = 6;
@@ -12,10 +12,12 @@ export function emitFrame(plan, source, scale, diagnostics = {}) {
     // Leave lenses, metal and other non-glass graphs unchanged.
     if (!plan.glass) diagnostics = {};
     if (plan.independent) return expressions(plan, source, scale, bumpGain, diagnostics);
+    const mode = transparentMode(plan, diagnostics);
     const uniforms = {};
     const lines = [];
     const curved = plan.order.some(n => n.type === 'Facing' && n.inputs.blend !== 0.5);
     const name = n => 'surfaceNode' + n.index;
+    const trans = n => 'transmittanceNode' + n.index;
     function param(value) {
         const key = 'graphParam' + Object.keys(uniforms).length;
         uniforms[key] = {value: Array.isArray(value) ? new Vector3(...value) : value};
@@ -42,7 +44,10 @@ export function emitFrame(plan, source, scale, diagnostics = {}) {
                     mix(${param(p.f0)}, 1.0, pow(graphFacing, 5.0)));`);
                 break;
             case 'Transparent':
-                lines.push(`vec3 ${id} = straightThrough * ${color(p.color)};`);
+                if (mode === 'native') {
+                    lines.push(`vec3 ${id} = vec3(0.0);`);
+                    lines.push(`vec3 ${trans(n)} = ${color(p.color)};`);
+                } else lines.push(`vec3 ${id} = straightThrough * ${color(p.color)};`);
                 break;
             case 'Glass':
                 // The transmitted color is the glass. Three's probe highlight stays
@@ -62,9 +67,14 @@ export function emitFrame(plan, source, scale, diagnostics = {}) {
                 const factor = typeof p.factor === 'number' ? param(p.factor) : name(p.factor);
                 lines.push(`vec3 ${id} = mix(${name(p.a)}, ${name(p.b)},
                     ${factor});`);
+                if (mode === 'native') lines.push(`vec3 ${trans(n)} = mix(${trans(p.a)}, ${trans(p.b)}, ${factor});`);
                 break;
             }
             default: throw Error('Unsupported frame node ' + n.type);
+        }
+        if (mode === 'native') {
+            if (n.type === 'Bump') lines.push(`vec3 ${trans(n)} = ${trans(p.surface)};`);
+            else if (['Glass', 'Emission', 'Glossy'].includes(n.type)) lines.push(`vec3 ${trans(n)} = vec3(0.0);`);
         }
         if (isBsdfDisabled(plan, diagnostics, n)) lines.push(`${id} = vec3(0.0);`);
     }
@@ -76,6 +86,7 @@ export function emitFrame(plan, source, scale, diagnostics = {}) {
         ${lines.join('\n')}
         totalDiffuse = ${name(plan.root)};
         totalSpecular = vec3(0.0);
-        totalEmissiveRadiance = vec3(0.0);`;
-    return {uniforms, declarations, tint, combine};
+        totalEmissiveRadiance = vec3(0.0);
+        ${mode === 'native' ? `vec3 graphTransmittance = ${trans(plan.root)};` : ''}`;
+    return {uniforms, declarations, tint, combine, transparentMode: mode};
 }

@@ -1,7 +1,7 @@
 import { Vector2 } from 'three/src/math/Vector2.js';
 import { Vector3 } from 'three/src/math/Vector3.js';
 import { facingBlendGlsl, graphRays } from './volume.js';
-import { isBsdfDisabled } from '../diagnostics.js';
+import { isBsdfDisabled, transparentMode } from '../diagnostics.js';
 
 const valueHelpers = /* glsl */ `
 vec3 graphRgbToHsv(vec3 c) {
@@ -73,6 +73,7 @@ vec3 graphBump(vec3 n, float height) {
 // General graphs share capture textures, but each surface owns its parameters.
 // All view-space lighting is evaluated before Three applies tone mapping.
 export function expressions(plan, source = {}, scale = 1, bumpGain = 1, diagnostics = {}, native = false) {
+    const mode = native ? 'volume' : transparentMode(plan, diagnostics);
     const uniforms = {}, declarations = [], lines = [], normalLines = [];
     function param(v, type = 'float') {
         if (v?.type === 'Channel') return 'sample' + v.image.index + '.' + (v.channel === 'alpha' ? 'a' : v.channel);
@@ -87,6 +88,7 @@ export function expressions(plan, source = {}, scale = 1, bumpGain = 1, diagnost
         return id;
     }
     const name = n => 'surfaceNode' + n.index;
+    const trans = n => 'transmittanceNode' + n.index;
     const samplers = new Map();
     const uvChannels = new Set();
     const curved = plan.order.some(n => n.type === 'Facing' && n.inputs.blend !== 0.5);
@@ -167,6 +169,7 @@ export function expressions(plan, source = {}, scale = 1, bumpGain = 1, diagnost
             case 'Mix': {
                 const factor = param(p.factor);
                 emit(`mix(${name(p.a)}, ${name(p.b)}, clamp(${factor},0.0,1.0))`);
+                if (mode === 'native') lines.push(`vec3 ${trans(n)} = mix(${trans(p.a)}, ${trans(p.b)}, clamp(${factor},0.0,1.0));`);
                 break;
             }
             case 'Add': emit(`${name(p.a)} + ${name(p.b)}`); break;
@@ -188,7 +191,13 @@ export function expressions(plan, source = {}, scale = 1, bumpGain = 1, diagnost
                 break;
             }
             case 'Emission': emit(`${param(p.color)} * ${param(p.strength)}`); break;
-            case 'Transparent': emit(`graphTransparent(material, normal, ${param(p.rearColor)}) * ${param(p.color)}`); break;
+            case 'Transparent':
+                if (mode === 'native') {
+                    emit('vec3(0.0)');
+                    lines.push(`vec3 ${trans(n)} = ${param(p.color)};`);
+                } else if (mode === 'direct') emit(`graphDirectScene() * ${param(p.color)}`);
+                else emit(`graphTransparent(material, normal, ${param(p.rearColor)}) * ${param(p.color)}`);
+                break;
             case 'Glossy':
                 emit(`${param(p.color)} * graphReflection(geometryViewDir, ${normal}, ${param(diagnostics.glossyRoughness ?? p.roughness)})`);
                 break;
@@ -212,6 +221,13 @@ export function expressions(plan, source = {}, scale = 1, bumpGain = 1, diagnost
             case 'Bump': emit(name(p.surface)); break;
             default: throw Error('Unsupported surface expression ' + n.type);
         }
+        if (mode === 'native') {
+            if (n.type === 'Add') lines.push(`vec3 ${trans(n)} = ${trans(p.a)} + ${trans(p.b)};`);
+            else if (n.type === 'Bump') lines.push(`vec3 ${trans(n)} = ${trans(p.surface)};`);
+            else if (['Glass', 'Glossy', 'Emission', 'Diffuse', 'Principled', 'Translucent'].includes(n.type)) {
+                lines.push(`vec3 ${trans(n)} = vec3(0.0);`);
+            }
+        }
         if (isBsdfDisabled(plan, diagnostics, n)) lines.push(`${id} = vec3(0.0);`);
     }
     let nativeExpressions;
@@ -233,11 +249,12 @@ export function expressions(plan, source = {}, scale = 1, bumpGain = 1, diagnost
     const combine = lines.join('\n') + `
         totalDiffuse = ${name(plan.root)};
         totalSpecular = vec3(0.0);
-        totalEmissiveRadiance = vec3(0.0);`;
+        totalEmissiveRadiance = vec3(0.0);
+        ${mode === 'native' ? `vec3 graphTransmittance = ${trans(plan.root)};` : ''}`;
     return {
-        uniforms, declarations: varying + declarations.join('\n'), combine, nativeExpressions, valueLines: lines.join('\n'), normalLines: normalLines.join('\n'),
+        uniforms, transparentMode: mode, declarations: varying + declarations.join('\n'), combine, nativeExpressions, valueLines: lines.join('\n'), normalLines: normalLines.join('\n'),
         functions: (curved ? facingBlendGlsl : '') + valueHelpers + (native && !normalLines.length ? '' : lighting) + (plan.volume ? graphRays : ''),
-        evaluate: combine + (plan.volume ? '\nmaterial.transmissionAlpha = 1.0;' : ''),
+        evaluate: combine + (plan.volume ? '\n#ifdef USE_TRANSMISSION\nmaterial.transmissionAlpha = 1.0;\n#endif' : ''),
         prepare(shader) {
             if (varying) shader.vertexShader = attributes + varying + shader.vertexShader.replace('#include <begin_vertex>',
                 '#include <begin_vertex>\n' + assignUV);

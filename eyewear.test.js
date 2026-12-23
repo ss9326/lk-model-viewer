@@ -4,7 +4,7 @@ import { emitFrame } from './materials/rendering/shader-builder.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { MeshStandardMaterial, MeshPhysicalMaterial, Texture, Group, Mesh, ShaderLib, Scene, PerspectiveCamera, FrontSide, BackSide, RepeatWrapping } from 'three';
+import { MeshStandardMaterial, MeshPhysicalMaterial, Texture, Group, Mesh, ShaderLib, Scene, PerspectiveCamera, FrontSide, BackSide, DoubleSide, CustomBlending, OneFactor, OneMinusSrcAlphaFactor, RepeatWrapping } from 'three';
 import { createFpsSampler } from './fps.js';
 
 // References are data, so these fixtures can round-trip through JSON.
@@ -858,7 +858,7 @@ test('226588 BSDF tests zero disabled nodes without changing authored mix weight
             plan.emission.color.map(c => c * plan.emission.strength));
         assert.equal(frame.material.roughness, 0);
         assert.equal(glossyUniform(shader), 1);
-        assert.equal(frame.material.transmission, 1); // same frame captures and volume path
+        assert.equal(frame.material.transmission, Number(!disabledBsdfs.includes('Glass') || !disabledBsdfs.includes('Transparent')));
         assert.doesNotMatch(shader.fragmentShader, /#define (FRAME_BOUNCE|EXIT_FRESNEL)/);
         assert.deepEqual(others.map(mesh => fragment(mesh.material)), otherShaders);
         assert.deepEqual(others.map(mesh => mesh.material.roughness), otherRoughness);
@@ -1167,4 +1167,268 @@ test('independent Glass closures opt into new controls without changing Principl
         assert.match(transparent, /textureLod\(transmissionSamplerMap/);
         assert.doesNotMatch(transparent, /glassTransmissionSource|glassRearModel|glassEntryReflection|glassProbeRadiance/);
     } finally { binding.restore(); }
+});
+
+test('Transparent BSDF modes isolate scene sampling and framebuffer blending on both reference assets', async () => {
+    for (const sku of ['241189', '226588']) {
+        const root = await fixture(sku);
+        const frame = root.children.find(mesh => Object.values(root.resolve(mesh)?.graph.nodes ?? {}).some(n => n.type === 'Glass'));
+        assert.ok(frame, sku);
+        const plan = compileGraph(root.resolve(frame).graph);
+        const clear = plan.order.find(n => n.type === 'Transparent');
+        const binding = bindModel(root, root.resolve, undefined, root.scaleFactor);
+        const others = root.children.filter(mesh => mesh !== frame);
+        const shaderMain = src => src.slice(src.indexOf('void main()'));
+        try {
+            const diagnostics = {disabledBsdfs: ['Glass', 'Glossy'], glassRearModel: 'sphere'};
+            binding.apply('graph', true, true, diagnostics);
+            const baseline = fragment(frame.material);
+            const baselineKey = frame.material.customProgramCacheKey();
+            const othersBaseline = others.map(mesh => fragment(mesh.material));
+            assert.match(shaderMain(baseline), /straightThrough \*= rearColor/);
+            assert.equal(frame.material.transparent, false);
+            assert.equal(frame.material.depthWrite, true);
+            binding.apply('graph', true, true, {...diagnostics, transparentMode: 'direct'});
+            const direct = fragment(frame.material);
+            const directKey = frame.material.customProgramCacheKey();
+            assert.notEqual(directKey, baselineKey);
+            assert.match(shaderMain(direct), /straightThrough = graphDirectScene\(\);/);
+            assert.doesNotMatch(shaderMain(direct), /straightThrough \*=|graphTransmittance/);
+            const sample = direct.split('vec3 graphDirectScene()')[1].split('vec2 frostDisk')[0];
+            assert.match(sample, /textureLod\(transmissionSamplerMap, uv, 0.0\)/);
+            assert.doesNotMatch(sample, /rearColor|sharedTransmission|occludedFrame|frameThickness/);
+            assert.equal(frame.material.depthWrite, true);
+            assert.equal(frame.material.transparent, false);
+            binding.apply('graph', true, true, {...diagnostics, transparentMode: 'native'});
+            const material = frame.material;
+            const src = fragment(material);
+            const main = shaderMain(src);
+            assert.notEqual(material.customProgramCacheKey(), directKey);
+            assert.equal(material.transmission, 0); // only native Transparent and opaque closures remain
+            assert.equal(material.transparent, true);
+            assert.equal(material.side, DoubleSide);
+            assert.equal(material.depthTest, true);
+            assert.equal(material.depthWrite, false);
+            assert.equal(material.blending, CustomBlending);
+            assert.equal(material.blendSrc, OneFactor);
+            assert.equal(material.blendDst, OneMinusSrcAlphaFactor);
+            assert.equal(material.premultipliedAlpha, false);
+            assert.match(main, new RegExp('vec3 surfaceNode' + clear.index + ' = vec3\\(0.0\\);'));
+            assert.match(main, new RegExp('vec3 transmittanceNode' + clear.index + ' = graphParam'));
+            assert.match(main, new RegExp('vec3 graphTransmittance = transmittanceNode' + plan.root.index + ';'));
+            assert.match(main, /dot\(graphTransmittance, vec3\(1.0\/3.0\)\)/);
+            assert.match(main, /gl_FragColor.rgb \*= graphOpacity/);
+            assert.doesNotMatch(main, /straightThrough|#include <premultiplied_alpha_fragment>/);
+            for (const node of plan.order.filter(n => n.type === 'Mix')) {
+                const radiance = main.match(new RegExp('vec3 surfaceNode' + node.index + ' = mix\\(surfaceNode\\d+, surfaceNode\\d+,\\s*(.*?)\\);'));
+                const transmission = main.match(new RegExp('vec3 transmittanceNode' + node.index + ' = mix\\(transmittanceNode\\d+, transmittanceNode\\d+,\\s*(.*?)\\);'));
+                assert.ok(radiance && transmission, 'both closure channels mixed');
+                assert.equal(radiance[1], transmission[1]);
+            }
+            assert.match(src, /#define FRAME_BOUNCE/);
+            assert.match(src, /#define EXIT_FRESNEL/);
+            assert.deepEqual(others.map(mesh => fragment(mesh.material)), othersBaseline);
+            const disabled = {disabledBsdfs: ['Transparent']};
+            binding.apply('graph', false, false, {...disabled, transparentMode: 'native'});
+            const off = fragment(frame.material);
+            assert.equal(frame.material.transparent, false);
+            binding.apply('graph', false, false, disabled);
+            assert.equal(fragment(frame.material), off);
+            binding.apply('graph', true, true, diagnostics);
+            assert.equal(fragment(frame.material), baseline);
+        } finally { binding.restore(); }
+    }
+});
+
+test('independent Transparent nodes propagate RGB transmittance through Mix, Add and Bump without changing Principled alpha', () => {
+    const {node, output} = builder();
+    const clear = node('Transparent', {color:[0.25,0.5,1], rearColor:[0.1,0.2,0.3]});
+    const glass = node('Glass', {color:[1,1,1], roughness:0.3, ior:1.45});
+    const pbr = node('Principled', {alpha:0.5});
+    const mix = node('Mix', {a:clear, b:glass, factor:node('Facing', {})});
+    const add = node('Add', {a:mix,b:pbr});
+    const plan = compileGraph(output(node('Bump', {surface:add, distance:0.01, strength:0.5})));
+    assert.ok(plan.independent);
+    const direct = emitFrame(plan, {}, 1, {transparentMode:'direct'});
+    assert.match(direct.combine, /graphDirectScene\(\) \* graphParam/);
+    assert.match(direct.combine, /mix\(graphTransparent\(material,normal,vec3\(1.0\)\)/);
+    const native = emitFrame(plan, {}, 1, {transparentMode:'native'});
+    assert.match(native.combine, /transmittanceNode\d+ = mix\(transmittanceNode\d+, transmittanceNode\d+, clamp\(surfaceNode\d+,0.0,1.0\)\)/);
+    assert.match(native.combine, /transmittanceNode\d+ = transmittanceNode\d+ \+ transmittanceNode\d+;/);
+    assert.match(native.combine, /vec3 graphTransmittance = transmittanceNode\d+;/);
+    assert.match(native.combine, /mix\(graphTransparent\(material,normal,vec3\(1.0\)\)/);
+    assert.ok(Object.values(native.uniforms).some(u => u.value?.isVector3 && u.value.toArray().join(',') === '0.25,0.5,1'));
+});
+
+// Inspect the actual scheduled renders and target lifetimes rather than just
+// asserting which options are passed to the shader.
+function observeCaptures(scene) {
+    let active, width = 640, height = 480;
+    const destination = {};
+    const passes = [];
+    const renderer = {
+        extensions: {has: () => true},
+        getCurrentViewport: v => v.set(0, 0, width, height),
+        getClearColor() {}, getClearAlpha: () => 1, setClearColor() {},
+        setRenderTarget: t => { active = t; },
+        render(pass) {
+            passes.push({target: active, material: pass.overrideMaterial ?? pass.children[0].material,
+                meshes: pass.children.map(p => p.geometry)});
+        }
+    };
+    const camera = new PerspectiveCamera();
+    return {
+        draw(w = 640, h = 480) {
+            width = w; height = h;
+            passes.length = 0;
+            active = destination;
+            scene.onBeforeRender(renderer, scene, camera, destination);
+            assert.equal(active, destination);
+            return [...passes];
+        }
+    };
+}
+
+test('capture scheduling follows the Glass and Transparent settings on both reference assets', async () => {
+    for (const sku of ['241189', '226588']) {
+        const root = await fixture(sku);
+        const scene = new Scene();
+        scene.add(root);
+        const before = scene.onBeforeRender;
+        const frame = root.children.find(mesh => Object.values(root.resolve(mesh)?.graph.nodes ?? {}).some(n => n.type === 'Glass'));
+        assert.ok(frame, sku);
+        const binding = bindModel(root, root.resolve, scene, root.scaleFactor);
+        const observer = observeCaptures(scene);
+        // [name, options, internal reflection, expected [rear, overlap, front, scene]]
+        const cases = [
+            ['legacy', {}, true, [true,true,true,true]],
+            ['legacy, no internal reflections', {}, false, [true,true,false,true]],
+            ['sphere + legacy clear', {glassRearModel:'sphere'}, true, [true,true,false,true]],
+            ['sphere + HDR + legacy clear', {glassRearModel:'sphere',glassTransmissionSource:'environment'}, true, [true,true,false,true]],
+            ['slab + direct', {glassRearModel:'slab',transparentMode:'direct'}, true, [false,true,false,true]],
+            ['slab + direct + HDR', {glassRearModel:'slab',transparentMode:'direct',glassTransmissionSource:'environment'}, true, [false,false,false,true]],
+            ['sphere + native clear + scene', {glassRearModel:'sphere',transparentMode:'native'}, true, [false,true,false,true]],
+            ['slab + native clear + scene without overlap', {glassRearModel:'slab',transparentMode:'native',frameOverlap:false}, true, [false,false,false,true]],
+            ['sphere + native clear + HDR', {glassRearModel:'sphere',transparentMode:'native',glassTransmissionSource:'environment'}, true, [false,false,false,false]],
+            ['slab + native clear + HDR', {glassRearModel:'slab',transparentMode:'native',glassTransmissionSource:'environment'}, true, [false,false,false,false]],
+            ['captured + native clear + HDR', {transparentMode:'native',glassTransmissionSource:'environment'}, true, [true,false,true,false]],
+            ['captured + native clear + scene without bounce', {transparentMode:'native'}, false, [true,true,false,true]],
+            ['force native Glass + native clear', {transparentMode:'native',forceNativeGlass:true,glassTransmissionSource:'environment'}, true, [false,false,false,true]],
+            ['force native Glass + legacy clear', {forceNativeGlass:true}, true, [true,true,false,true]],
+            ['Glass disabled, native clear', {transparentMode:'native',disabledBsdfs:['Glass']}, true, [false,false,false,false]],
+            ['Glass disabled, direct clear', {transparentMode:'direct',disabledBsdfs:['Glass']}, true, [false,false,false,true]],
+            ['Transparent disabled, analytic HDR Glass', {transparentMode:'native',glassRearModel:'sphere',glassTransmissionSource:'environment',disabledBsdfs:['Transparent']}, true, [false,false,false,false]],
+            ['restore legacy', {}, true, [true,true,true,true]]
+        ];
+        try {
+            for (const [label, options, bounce, [rear, overlap, front, sceneColor]] of cases) {
+                assert.ok(binding.apply('graph', bounce, true, options), label);
+                const {uniforms, fragmentShader} = shaderFor(frame.material);
+                assert.equal(uniforms.frameRearEnabled.value, rear, label);
+                assert.equal(uniforms.frameFrontEnabled.value, front, label);
+                assert.equal(uniforms.frameOverlapEnabled.value, overlap, label);
+                assert.equal(frame.material.transmission, Number(sceneColor), label);
+                assert.equal(fragmentShader.includes('#define FRAME_BOUNCE'), bounce, label);
+                assert.match(fragmentShader, /#define EXIT_FRESNEL/, label);
+                if (!sceneColor) {
+                    assert.equal(uniforms.attenuationDistance.value, frame.material.attenuationDistance, label);
+                    assert.equal(uniforms.attenuationColor.value, frame.material.attenuationColor, label);
+                    assert.match(fragmentShader, /#ifndef USE_TRANSMISSION\s+uniform mat4 projectionMatrix;/);
+                    assert.match(fragmentShader, /#ifdef USE_TRANSMISSION\s+material.transmissionAlpha = 1.0;/);
+                }
+                const kinds = [...(rear ? ['rear'] : []), ...(overlap ? ['near','peel'] : []), ...(front ? ['front'] : [])];
+                assert.equal(scene.onBeforeRender === before, kinds.length === 0, label);
+                const passes = observer.draw();
+                assert.equal(passes.length, kinds.length, label);
+                assert.deepEqual(passes.map(p => p.material.side), kinds.map(k => k === 'rear' ? BackSide : FrontSide), label);
+                assert.equal(uniforms.frameBack.value, rear ? passes[kinds.indexOf('rear')].target.texture : null, label);
+                assert.equal(uniforms.frameBeyond.value, overlap ? passes[kinds.indexOf('peel')].target.texture : null, label);
+                assert.equal(uniforms.frameFront?.value ?? null, front ? passes[kinds.indexOf('front')].target.texture : null, label);
+                // Overlap-only needs neither depth/normal target; their two textures
+                // remain distinct, and all active targets resize to the viewport.
+                const resized = observer.draw(320, 240);
+                assert.deepEqual(resized.map(p => p.target), passes.map(p => p.target), label);
+                for (const {target} of resized) {
+                    assert.equal(target.width, 320);
+                    assert.equal(target.height, 240);
+                }
+                const disposed = new Set();
+                for (const {target} of passes) target.addEventListener('dispose', () => disposed.add(target));
+                binding.restore();
+                assert.equal(disposed.size, passes.length, label);
+                assert.equal(scene.onBeforeRender, before, label);
+                assert.equal(uniforms.frameBack.value, null, label);
+                assert.equal(uniforms.frameBeyond.value, null, label);
+                assert.equal(uniforms.frameFront?.value ?? null, null, label);
+            }
+        } finally { binding.restore(); }
+    }
+});
+
+test('patterned rear capture is only allocated when a graph still reads it', async () => {
+    const root = await fixture('246707');
+    const scene = new Scene();
+    scene.add(root);
+    const binding = bindModel(root, root.resolve, scene, root.scaleFactor);
+    const observer = observeCaptures(scene);
+    try {
+        const native = {transparentMode:'native',glassRearModel:'sphere',glassTransmissionSource:'environment'};
+        binding.apply('graph', true, true, native);
+        const patterned = root.children.find(m => m.material.defines?.LUMI_PATTERN);
+        assert.ok(patterned);
+        const {uniforms} = shaderFor(patterned.material);
+        assert.equal(uniforms.frameTint.value, null);
+        assert.equal(observer.draw().length, 0);
+        binding.apply('graph', true, true, {...native,glassRearModel:'captured'});
+        const captured = shaderFor(patterned.material);
+        const passes = observer.draw();
+        assert.equal(passes.length, 2); // rear MRT and front bounce
+        assert.equal(passes[0].target.textures.length, 2);
+        assert.equal(captured.uniforms.frameTint.value, passes[0].target.textures[1]);
+    } finally { binding.restore(); }
+});
+
+test('capture planning preserves independent Principled transmission and unions other materials', () => {
+    const {node, output} = builder();
+    const glass = node('Glass', {color:[1,1,1],roughness:0.3,ior:1.45});
+    const clear = node('Transparent', {color:[1,1,1],rearColor:[1,1,1]});
+    const graph = output(node('Mix', {a:glass,b:clear,factor:0.5}));
+    const pbr = node('Principled', {transmission:0.5});
+    const independent = output(node('Mix', {a:graph.surface,b:pbr,factor:0.5}));
+    const scene = new Scene(), root = new Group();
+    scene.add(root);
+    const first = new Mesh(undefined, new MeshStandardMaterial());
+    const second = new Mesh(undefined, new MeshStandardMaterial());
+    root.add(first, second);
+    const external = new Mesh(undefined, new MeshPhysicalMaterial({transmission:0.5}));
+    scene.add(external);
+    const options = {transparentMode:'native',glassRearModel:'slab',glassTransmissionSource:'environment'};
+    // A separately authored transmissive material must keep the Three scene
+    // capture and its current back-face contributors intact.
+    const binding = bindModel(root, mesh => mesh === first ? {graph} : undefined, scene);
+    try {
+        binding.apply('graph', true, true, options);
+        assert.equal(first.material.transmission, 1);
+        assert.equal(observeCaptures(scene).draw().length, 0);
+        scene.remove(external);
+        binding.apply('graph', true, true, options);
+        assert.equal(first.material.transmission, 0);
+    } finally { binding.restore(); }
+
+    const mixed = bindModel(root, mesh => ({graph:mesh === first ? graph : independent}), scene);
+    try {
+        mixed.apply('graph', true, true, options);
+        const passes = observeCaptures(scene).draw();
+        assert.equal(passes.length, 4);
+        assert.ok(passes.every(p => p.meshes.length === 2), 'all volume surfaces remain capture contributors');
+        const a = shaderFor(first.material), b = shaderFor(second.material);
+        assert.equal(a.uniforms.frameRearEnabled.value,false);
+        assert.equal(a.uniforms.frameFrontEnabled.value,false);
+        assert.equal(a.uniforms.frameOverlapEnabled.value,false);
+        assert.equal(b.uniforms.frameRearEnabled.value,true);
+        assert.equal(b.uniforms.frameFrontEnabled.value,true);
+        assert.equal(b.uniforms.frameOverlapEnabled.value,true);
+        assert.equal(first.material.transmission,1);
+        assert.equal(second.material.transmission,1);
+    } finally { mixed.restore(); }
 });

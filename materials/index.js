@@ -40,7 +40,7 @@ export function bindModel(root, resolve, scene, scale = 1) {
         apply(mode = 'graph', internalReflection = false, exitFresnel = false, diagnostics = {}) {
             restore();
             if (mode !== 'graph') return mode === 'original';
-            const volume = { sharedTransmission, rearTintEnabled, frames: new Set(), rear: {value: null},
+            const volume = { sharedTransmission, rearTintEnabled, frames: new Set(), capture: {rear: false, front: false, beyond: false}, sceneFree: new Set(), rear: {value: null},
                 beyond: {value: null},
                 front: internalReflection ? {value: null} : null, exitFresnel: !!exitFresnel, diagnostics };
             for (const { mesh, original } of meshes) {
@@ -56,7 +56,22 @@ export function bindModel(root, resolve, scene, scale = 1) {
                 };
                 mesh.material = Array.isArray(original) ? original.map(swap) : swap(original);
             }
-            if (scene && volume.frames.size) {
+            // Three creates its own scene transmission buffer whenever *any*
+            // transmissive draw exists. Only remove the transmission flag when
+            // no material in the scene needs that buffer. Otherwise retain the
+            // existing render queues and DoubleSide back-face capture behavior.
+            let sceneTransmissionNeeded = false;
+            const check = object => {
+                if ([object.material].flat().some(m => m?.transmission > 0 && !volume.sceneFree.has(m))) {
+                    sceneTransmissionNeeded = true;
+                }
+            };
+            root.traverse(check);
+            scene?.traverse(check);
+            if (!sceneTransmissionNeeded) {
+                for (const material of volume.sceneFree) material.transmission = 0;
+            }
+            if (scene && Object.values(volume.capture).some(Boolean)) {
                 release = captureFrameSurfaces(scene, meshes, volume);
             }
             if (replacements.size) return true;
