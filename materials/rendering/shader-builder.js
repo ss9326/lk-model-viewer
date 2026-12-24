@@ -44,7 +44,7 @@ export function emitFrame(plan, source, scale, diagnostics = {}) {
                     mix(${param(p.f0)}, 1.0, pow(graphFacing, 5.0)));`);
                 break;
             case 'Transparent':
-                if (mode === 'native') {
+                if (mode !== 'volume') {
                     lines.push(`vec3 ${id} = vec3(0.0);`);
                     lines.push(`vec3 ${trans(n)} = ${color(p.color)};`);
                 } else lines.push(`vec3 ${id} = straightThrough * ${color(p.color)};`);
@@ -67,12 +67,12 @@ export function emitFrame(plan, source, scale, diagnostics = {}) {
                 const factor = typeof p.factor === 'number' ? param(p.factor) : name(p.factor);
                 lines.push(`vec3 ${id} = mix(${name(p.a)}, ${name(p.b)},
                     ${factor});`);
-                if (mode === 'native') lines.push(`vec3 ${trans(n)} = mix(${trans(p.a)}, ${trans(p.b)}, ${factor});`);
+                if (mode !== 'volume') lines.push(`vec3 ${trans(n)} = mix(${trans(p.a)}, ${trans(p.b)}, ${factor});`);
                 break;
             }
             default: throw Error('Unsupported frame node ' + n.type);
         }
-        if (mode === 'native') {
+        if (mode !== 'volume') {
             if (n.type === 'Bump') lines.push(`vec3 ${trans(n)} = ${trans(p.surface)};`);
             else if (['Glass', 'Emission', 'Glossy'].includes(n.type)) lines.push(`vec3 ${trans(n)} = vec3(0.0);`);
         }
@@ -87,6 +87,6 @@ export function emitFrame(plan, source, scale, diagnostics = {}) {
         totalDiffuse = ${name(plan.root)};
         totalSpecular = vec3(0.0);
         totalEmissiveRadiance = vec3(0.0);
-        ${mode === 'native' ? `vec3 graphTransmittance = ${trans(plan.root)};` : ''}`;
+        ${mode !== 'volume' ? `vec3 graphTransmittance = ${trans(plan.root)};` : ''}`;
     return {uniforms, declarations, tint, combine, transparentMode: mode};
 }

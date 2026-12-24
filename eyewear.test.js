@@ -4,7 +4,7 @@ import { emitFrame } from './materials/rendering/shader-builder.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { MeshStandardMaterial, MeshPhysicalMaterial, Texture, Group, Mesh, ShaderLib, Scene, PerspectiveCamera, FrontSide, BackSide, DoubleSide, CustomBlending, OneFactor, OneMinusSrcAlphaFactor, RepeatWrapping } from 'three';
+import { MeshStandardMaterial, MeshPhysicalMaterial, Texture, Group, Mesh, ShaderLib, Scene, PerspectiveCamera, FrontSide, BackSide, DoubleSide, CustomBlending, NoBlending, OneFactor, OneMinusSrcAlphaFactor, RepeatWrapping } from 'three';
 import { createFpsSampler } from './fps.js';
 import { reframeLoadedAsset } from './camera-framing.js';
 
@@ -1170,7 +1170,7 @@ test('independent Glass closures opt into new controls without changing Principl
     } finally { binding.restore(); }
 });
 
-test('Transparent BSDF modes isolate scene sampling and framebuffer blending on both reference assets', async () => {
+test('Transparent BSDF modes isolate volume, native blending and dithered output', async () => {
     for (const sku of ['241189', '226588']) {
         const root = await fixture(sku);
         const frame = root.children.find(mesh => Object.values(root.resolve(mesh)?.graph.nodes ?? {}).some(n => n.type === 'Glass'));
@@ -1189,22 +1189,31 @@ test('Transparent BSDF modes isolate scene sampling and framebuffer blending on 
             assert.match(shaderMain(baseline), /straightThrough \*= rearColor/);
             assert.equal(frame.material.transparent, false);
             assert.equal(frame.material.depthWrite, true);
-            binding.apply('graph', true, true, {...diagnostics, transparentMode: 'direct'});
-            const direct = fragment(frame.material);
-            const directKey = frame.material.customProgramCacheKey();
-            assert.notEqual(directKey, baselineKey);
-            assert.match(shaderMain(direct), /straightThrough = graphDirectScene\(\);/);
-            assert.doesNotMatch(shaderMain(direct), /straightThrough \*=|graphTransmittance/);
-            const sample = direct.split('vec3 graphDirectScene()')[1].split('vec2 frostDisk')[0];
-            assert.match(sample, /textureLod\(transmissionSamplerMap, uv, 0.0\)/);
-            assert.doesNotMatch(sample, /rearColor|sharedTransmission|occludedFrame|frameThickness/);
-            assert.equal(frame.material.depthWrite, true);
-            assert.equal(frame.material.transparent, false);
+            binding.apply('graph', true, true, {...diagnostics, transparentMode: 'dithered', nativeDepthWrite: false});
+            const dithered = frame.material;
+            const ditherMain = shaderMain(fragment(dithered));
+            const ditherKey = dithered.customProgramCacheKey();
+            assert.notEqual(ditherKey, baselineKey);
+            assert.equal(dithered.transmission, 0);
+            assert.equal(dithered.transparent, false);
+            assert.equal(dithered.alphaHash, true);
+            assert.equal(dithered.depthWrite, true);
+            assert.equal(dithered.depthTest, true);
+            assert.equal(dithered.side, DoubleSide);
+            assert.equal(dithered.blending, NoBlending);
+            assert.match(ditherMain, /vec3 graphTransmittance = transmittanceNode/);
+            assert.match(ditherMain, /float graphOpacity = 1.0 - clamp\(dot\(graphTransmittance/);
+            assert.match(ditherMain, /diffuseColor.a = graphOpacity;\s*#include <alphahash_fragment>\s*gl_FragColor = vec4\(outgoingLight \/ max\(graphOpacity, 1e-6\), 1.0\);/);
+            assert.equal(ditherMain.match(/#include <alphahash_fragment>/g).length, 1);
+            assert.ok(ditherMain.indexOf('vec3 graphTransmittance') < ditherMain.indexOf('#include <alphahash_fragment>'));
+            assert.doesNotMatch(ditherMain, /straightThrough|gl_FragColor.rgb \*= graphOpacity/);
+            assert.deepEqual(others.map(mesh => fragment(mesh.material)), othersBaseline);
             binding.apply('graph', true, true, {...diagnostics, transparentMode: 'native'});
             const material = frame.material;
             const src = fragment(material);
             const main = shaderMain(src);
-            assert.notEqual(material.customProgramCacheKey(), directKey);
+            assert.notEqual(material.customProgramCacheKey(), ditherKey);
+            assert.equal(material.alphaHash, false);
             assert.equal(material.transmission, 0); // only native Transparent and opaque closures remain
             assert.equal(material.transparent, true);
             assert.equal(material.side, DoubleSide);
@@ -1233,6 +1242,9 @@ test('Transparent BSDF modes isolate scene sampling and framebuffer blending on 
             binding.apply('graph', false, false, {...disabled, transparentMode: 'native'});
             const off = fragment(frame.material);
             assert.equal(frame.material.transparent, false);
+            binding.apply('graph', false, false, {...disabled, transparentMode: 'dithered'});
+            assert.equal(frame.material.alphaHash, false);
+            assert.equal(fragment(frame.material), off);
             binding.apply('graph', false, false, disabled);
             assert.equal(fragment(frame.material), off);
             binding.apply('graph', true, true, diagnostics);
@@ -1241,13 +1253,14 @@ test('Transparent BSDF modes isolate scene sampling and framebuffer blending on 
     }
 });
 
-test('Native blending depth write is opt-in and scoped to native graph materials', async () => {
+test('Native blending depth write and dithered hashing are scoped to transparent graph materials', async () => {
     for (const sku of ['241189', '246707']) {
         const root = await fixture(sku);
         const original = root.children.map(mesh => mesh.material);
         const binding = bindModel(root, root.resolve, undefined, root.scaleFactor);
         const state = () => root.children.map(({material: m}) => ({
             native: m.blending === CustomBlending,
+            alphaHash: m.alphaHash,
             depthWrite: m.depthWrite,
             depthTest: m.depthTest,
             transparent: m.transparent,
@@ -1269,9 +1282,21 @@ test('Native blending depth write is opt-in and scoped to native graph materials
             }
             assert.deepEqual(apply('native', true), baseline.map(m => m.native ? {...m, depthWrite: true} : m));
             assert.deepEqual(apply('native', false), baseline);
-            for (const mode of ['direct', 'volume']) {
-                assert.deepEqual(apply(mode, true), apply(mode, false));
+            const hashed = apply('dithered', false);
+            for (const [i, m] of hashed.entries()) {
+                if (baseline[i].native) {
+                    assert.equal(m.alphaHash, true);
+                    assert.equal(m.depthWrite, true);
+                    assert.equal(m.depthTest, true);
+                    assert.equal(m.transparent, false);
+                    assert.match(m.shader, /diffuseColor.a = graphOpacity;/);
+                    assert.notEqual(m.cacheKey, baseline[i].cacheKey);
+                } else {
+                    assert.deepEqual(m, baseline[i]);
+                }
             }
+            assert.deepEqual(apply('dithered', true), hashed);
+            assert.deepEqual(apply('volume', true), apply('volume', false));
             binding.apply('original', false, true, {transparentMode: 'native', nativeDepthWrite: true});
             root.children.forEach((mesh, i) => assert.equal(mesh.material, original[i]));
         } finally { binding.restore(); }
@@ -1287,10 +1312,10 @@ test('independent Transparent nodes propagate RGB transmittance through Mix, Add
     const add = node('Add', {a:mix,b:pbr});
     const plan = compileGraph(output(node('Bump', {surface:add, distance:0.01, strength:0.5})));
     assert.ok(plan.independent);
-    const direct = emitFrame(plan, {}, 1, {transparentMode:'direct'});
-    assert.match(direct.combine, /graphDirectScene\(\) \* graphParam/);
-    assert.match(direct.combine, /mix\(graphTransparent\(material,normal,vec3\(1.0\)\)/);
     const native = emitFrame(plan, {}, 1, {transparentMode:'native'});
+    const dithered = emitFrame(plan, {}, 1, {transparentMode:'dithered'});
+    assert.equal(dithered.combine, native.combine);
+    assert.equal(dithered.transparentMode, 'dithered');
     assert.match(native.combine, /transmittanceNode\d+ = mix\(transmittanceNode\d+, transmittanceNode\d+, clamp\(surfaceNode\d+,0.0,1.0\)\)/);
     assert.match(native.combine, /transmittanceNode\d+ = transmittanceNode\d+ \+ transmittanceNode\d+;/);
     assert.match(native.combine, /vec3 graphTransmittance = transmittanceNode\d+;/);
@@ -1343,8 +1368,8 @@ test('capture scheduling follows the Glass and Transparent settings on both refe
             ['legacy, no internal reflections', {}, false, [true,true,false,true]],
             ['sphere + legacy clear', {glassRearModel:'sphere'}, true, [true,true,false,true]],
             ['sphere + HDR + legacy clear', {glassRearModel:'sphere',glassTransmissionSource:'environment'}, true, [true,true,false,true]],
-            ['slab + direct', {glassRearModel:'slab',transparentMode:'direct'}, true, [false,true,false,true]],
-            ['slab + direct + HDR', {glassRearModel:'slab',transparentMode:'direct',glassTransmissionSource:'environment'}, true, [false,false,false,true]],
+            ['slab + dithered', {glassRearModel:'slab',transparentMode:'dithered'}, true, [false,true,false,true]],
+            ['slab + dithered + HDR', {glassRearModel:'slab',transparentMode:'dithered',glassTransmissionSource:'environment'}, true, [false,false,false,false]],
             ['sphere + native clear + scene', {glassRearModel:'sphere',transparentMode:'native'}, true, [false,true,false,true]],
             ['slab + native clear + scene without overlap', {glassRearModel:'slab',transparentMode:'native',frameOverlap:false}, true, [false,false,false,true]],
             ['sphere + native clear + HDR', {glassRearModel:'sphere',transparentMode:'native',glassTransmissionSource:'environment'}, true, [false,false,false,false]],
@@ -1354,7 +1379,7 @@ test('capture scheduling follows the Glass and Transparent settings on both refe
             ['force native Glass + native clear', {transparentMode:'native',forceNativeGlass:true,glassTransmissionSource:'environment'}, true, [false,false,false,true]],
             ['force native Glass + legacy clear', {forceNativeGlass:true}, true, [true,true,false,true]],
             ['Glass disabled, native clear', {transparentMode:'native',disabledBsdfs:['Glass']}, true, [false,false,false,false]],
-            ['Glass disabled, direct clear', {transparentMode:'direct',disabledBsdfs:['Glass']}, true, [false,false,false,true]],
+            ['Glass disabled, dithered clear', {transparentMode:'dithered',disabledBsdfs:['Glass']}, true, [false,false,false,false]],
             ['Transparent disabled, analytic HDR Glass', {transparentMode:'native',glassRearModel:'sphere',glassTransmissionSource:'environment',disabledBsdfs:['Transparent']}, true, [false,false,false,false]],
             ['restore legacy', {}, true, [true,true,true,true]]
         ];

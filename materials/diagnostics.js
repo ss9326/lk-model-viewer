@@ -14,5 +14,5 @@ export function isBsdfDiagnostic(plan, diagnostics = {}) {
 // Keep this experiment scoped to the existing glass-material diagnostics.
 export function transparentMode(plan, diagnostics = {}) {
     if (!plan.glass || !plan.transparent || diagnostics.disabledBsdfs?.includes('Transparent')) return 'volume';
-    return ['direct', 'native'].includes(diagnostics.transparentMode) ? diagnostics.transparentMode : 'volume';
+    return ['native', 'dithered'].includes(diagnostics.transparentMode) ? diagnostics.transparentMode : 'volume';
 }

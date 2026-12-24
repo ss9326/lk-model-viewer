@@ -1,4 +1,4 @@
-import { BackSide, FrontSide, DoubleSide, HalfFloatType, LinearFilter, CustomBlending, OneFactor, OneMinusSrcAlphaFactor, AddEquation } from 'three/src/constants.js';
+import { BackSide, FrontSide, DoubleSide, HalfFloatType, LinearFilter, CustomBlending, NoBlending, OneFactor, OneMinusSrcAlphaFactor, AddEquation } from 'three/src/constants.js';
 import { WebGLRenderTarget } from 'three/src/renderers/WebGLRenderTarget.js';
 import { ShaderMaterial } from 'three/src/materials/ShaderMaterial.js';
 import { Scene } from 'three/src/scenes/Scene.js';
@@ -27,7 +27,7 @@ export function volumeRequirements(plan, diagnostics, mode, internalReflection) 
         front: captured && internalReflection,
         beyond: (diagnostics.frameOverlap ?? true) &&
             (legacyClear || (!native && (principledGlass || (glass && !probe)))),
-        scene: legacyClear || (clear && mode === 'direct') || sceneGlass
+        scene: legacyClear || sceneGlass
     };
 }
 
@@ -525,8 +525,7 @@ const refractedRay = /* glsl */ `
 const glassRay = '\n    const bool useGlassTests = true;\n' + refractedRay;
 export const volumeShader = raySetup + directRay + glassRay;
 function volumeShaderFor(mode) {
-    if (mode === 'direct') return raySetup + '\n vec3 straightThrough = graphDirectScene();\n' + glassRay;
-    if (mode === 'native') return raySetup + glassRay;
+    if (mode !== 'volume') return raySetup + glassRay;
     return volumeShader;
 }
 
@@ -598,16 +597,6 @@ uniform float sharedTransmission;
 #ifdef LUMI_TINT
 uniform highp sampler2D frameTint;
 #endif
-// Undistorted scene lookup, deliberately without rear tint or attenuation.
-vec3 graphDirectScene() {
-    vec4 clip = projectionMatrix * vec4(-vViewPosition, 1.0);
-    vec2 uv = clamp(clip.xy / clip.w * 0.5 + 0.5, 0.0, 1.0);
-    #ifdef USE_TRANSMISSION
-        return textureLod(transmissionSamplerMap, uv, 0.0).rgb;
-    #else
-        return vec3(0.0);
-    #endif
-}
 vec2 frostDisk(int tap) {
     // Center, three inner samples and a staggered outer hexagon.
     if (tap == 1) return vec2(1.0, 0.0);
@@ -784,6 +773,7 @@ export function installVolume(material, volume, program) {
         if (pattern) material.defines.LUMI_PATTERN = 1;
     }
     const nativeBlend = program.transparentMode === 'native';
+    const dithered = program.transparentMode === 'dithered';
     // Retain transmission capture for Glass, but composite Transparent against
     // the actual framebuffer. Draw both faces and test against opaque depth.
     if (nativeBlend) {
@@ -796,6 +786,14 @@ export function installVolume(material, volume, program) {
         material.blendSrc = material.blendSrcAlpha = OneFactor;
         material.blendDst = material.blendDstAlpha = OneMinusSrcAlphaFactor;
         material.premultipliedAlpha = false;
+    } else if (dithered) {
+        // Accepted fragments write color and depth; discarded ones write neither.
+        material.alphaHash = true;
+        material.transparent = false;
+        material.depthWrite = true;
+        material.depthTest = true;
+        material.side = DoubleSide;
+        material.blending = NoBlending;
     }
     material.transmission = 1;
     material.thickness = 0.003 / scale;
@@ -863,22 +861,33 @@ export function installVolume(material, volume, program) {
                     : vec3(0.1, 0.85, 0.25);
             }`
         );
-        if (nativeBlend) {
-            // WebGL's ordinary blend factors support scalar transmittance.
-            // Keep RGB in the closure tree, reduce only at the framebuffer boundary.
-            // In display space map unassociated radiance, then associate it once;
-            // this is exact for neutral T in a linear, non-tone-mapped target.
-            shader.fragmentShader = shader.fragmentShader.replace(
-                '#include <opaque_fragment>',
-                `#ifdef USE_CLEARCOAT
+        if (nativeBlend || dithered) {
+            // Both modes reduce RGB transmittance only at the output boundary.
+            const opacity = `#ifdef USE_CLEARCOAT
                     graphTransmittance *= (1.0 - material.clearcoat * Fcc);
                 #endif
-                float graphOpacity = 1.0 - clamp(dot(graphTransmittance, vec3(1.0/3.0)), 0.0, 1.0);
-                gl_FragColor = vec4(graphOpacity > 1e-6 ? outgoingLight / graphOpacity : outgoingLight, graphOpacity);`
-            ).replace(
-                '#include <premultiplied_alpha_fragment>',
-                'if (graphOpacity > 1e-6) gl_FragColor.rgb *= graphOpacity;'
-            );
+                float graphOpacity = 1.0 - clamp(dot(graphTransmittance, vec3(1.0/3.0)), 0.0, 1.0);`;
+            if (dithered) {
+                // Move Three's alpha hash after graph opacity evaluation, retaining
+                // its object-position hash. Normalize accepted radiance before tone mapping.
+                shader.fragmentShader = shader.fragmentShader
+                    .replace('#include <alphahash_fragment>', '')
+                    .replace('#include <opaque_fragment>', `${opacity}
+                        diffuseColor.a = graphOpacity;
+                        #include <alphahash_fragment>
+                        gl_FragColor = vec4(outgoingLight / max(graphOpacity, 1e-6), 1.0);`);
+            } else {
+                // Map unassociated radiance, then associate once in display space;
+                // exact only for neutral T in a linear, non-tone-mapped target.
+                shader.fragmentShader = shader.fragmentShader.replace(
+                    '#include <opaque_fragment>',
+                    `${opacity}
+                    gl_FragColor = vec4(graphOpacity > 1e-6 ? outgoingLight / graphOpacity : outgoingLight, graphOpacity);`
+                ).replace(
+                    '#include <premultiplied_alpha_fragment>',
+                    'if (graphOpacity > 1e-6) gl_FragColor.rgb *= graphOpacity;'
+                );
+            }
         }
     };
 }
