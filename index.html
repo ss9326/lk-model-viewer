@@ -243,7 +243,7 @@
                 }
             }
         </style>
-      <script type="module" crossorigin src="/lk-model-viewer/assets/main-luEqdlcP.js"></script>
+      <script type="module" crossorigin src="/lk-model-viewer/assets/main-C1sKp-5R.js"></script>
     </head>
     <body>
         <div id="test-controls-container" class="is-collapsed">
@@ -317,10 +317,10 @@
                         <select id="transparent-mode">
                             <option value="native">Native blending (scalar)</option>                            
                             <option value="volume">Volume (existing)</option>
-                            <option value="direct">Direct scene</option>
+                            <option value="dithered">Dithered (Alpha Hash)</option>
                         </select>
                         <label><input id="native-depth-write" type="checkbox" checked> Depth Write (Native blending)</label>
-                        <small>Direct scene bypasses Transparent volume tint and attenuation. Native blending composites both faces with scalar transmittance; Glass retains its own ray settings.</small>
+                        <small>Dithered uses alpha hashing with depth writing enabled. Native blending composites both faces with scalar transmittance. Glass retains its own ray settings.</small>
                     </details>
                     <details id="glass-ray-tests">
                         <summary>Glass BSDF settings</summary>
