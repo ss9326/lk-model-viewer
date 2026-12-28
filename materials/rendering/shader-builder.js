@@ -4,7 +4,7 @@ import { Vector3 } from 'three/src/math/Vector3.js';
 import { isBsdfDisabled, transparentMode } from '../diagnostics.js';
 
 // Renderer-wide calibration, independent of Blender-authored inputs.
-export const bumpGain = 6;
+export const bumpGain = 10;
 
 // Emit each reachable operation once. Node indices are assigned in dependency
 // order, so user-supplied names never enter GLSL or program cache keys.
