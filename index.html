@@ -243,7 +243,7 @@
                 }
             }
         </style>
-      <script type="module" crossorigin src="/lk-model-viewer/assets/main-DfVJU2DQ.js"></script>
+      <script type="module" crossorigin src="/lk-model-viewer/assets/main-C2s7ZzFV.js"></script>
     </head>
     <body>
         <div id="test-controls-container" class="is-collapsed">
@@ -321,7 +321,10 @@
                             <option value="dithered">Dithered (Alpha Hash)</option>
                         </select>
                         <label><input id="native-depth-write" type="checkbox" checked> Depth Write (Native blending)</label>
-                        <small>Dithered uses alpha hashing with depth writing enabled. Native blending composites both faces with scalar transmittance. Glass retains its own ray settings.</small>
+                        <label><input id="rgb-transmission-correction" type="checkbox" checked> RGB transmission correction (Mixed graphs)</label>
+                        <label><input id="linear-graph-blending" type="checkbox" checked> Linear HDR blending (ACES)</label>
+                        <label><input id="preserve-graph-skybox" type="checkbox" checked> Preserve uniform skybox display color</label>
+                        <small>Linear blending grades the composed scene once. Disable for the faster display-space comparison.</small>
                     </details>
                     <details id="glass-ray-tests">
                         <summary>Glass BSDF settings</summary>
