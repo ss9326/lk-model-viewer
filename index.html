@@ -243,7 +243,7 @@
                 }
             }
         </style>
-      <script type="module" crossorigin src="/lk-model-viewer/assets/main-C2s7ZzFV.js"></script>
+      <script type="module" crossorigin src="/lk-model-viewer/assets/main-7QcfTGDd.js"></script>
     </head>
     <body>
         <div id="test-controls-container" class="is-collapsed">
@@ -322,9 +322,12 @@
                         </select>
                         <label><input id="native-depth-write" type="checkbox" checked> Depth Write (Native blending)</label>
                         <label><input id="rgb-transmission-correction" type="checkbox" checked> RGB transmission correction (Mixed graphs)</label>
-                        <label><input id="linear-graph-blending" type="checkbox" checked> Linear HDR blending (ACES)</label>
+                        <label><input id="linear-graph-blending" type="checkbox" checked> Linear HDR blending (ACES / Linear)</label>
                         <label><input id="preserve-graph-skybox" type="checkbox" checked> Preserve uniform skybox display color</label>
                         <small>Linear blending grades the composed scene once. Disable for the faster display-space comparison.</small>
+                        <small id="graph-blend-status">HDR inactive</small>
+                        <button id="graph-blend-probe" type="button">Read HDR background pixel</button>
+                        <small id="graph-blend-probe-result"></small>
                     </details>
                     <details id="glass-ray-tests">
                         <summary>Glass BSDF settings</summary>
@@ -385,7 +388,7 @@
                 poster="/static/image/loading.gif" 
                 environment-image="/static/env/env_2.hdr"
                 shadow-intensity="1"
-                tone-mapping="aces"
+                tone-mapping="linear"
                 auto-ground
                 flip-x
                 camera-controls
