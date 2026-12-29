@@ -4,7 +4,7 @@ import { emitFrame } from './materials/rendering/shader-builder.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { MeshStandardMaterial, MeshPhysicalMaterial, Texture, Group, Mesh, ShaderLib, Scene, PerspectiveCamera, FrontSide, BackSide, DoubleSide, CustomBlending, NoBlending, OneFactor, OneMinusSrcAlphaFactor, RepeatWrapping } from 'three';
+import { MeshStandardMaterial, MeshPhysicalMaterial, Texture, Group, Mesh, ShaderLib, Scene, PerspectiveCamera, FrontSide, BackSide, DoubleSide, CustomBlending, NoBlending, OneFactor, OneMinusSrcAlphaFactor, RepeatWrapping, SrcColorFactor, ZeroFactor } from 'three';
 import { createFpsSampler } from './fps.js';
 import { reframeLoadedAsset } from './camera-framing.js';
 
@@ -600,16 +600,17 @@ test('facing blend defaults to 0.5 and curves only the mix factor', () => {
     assert.doesNotMatch(independent.combine, /glassRear|glassWeight/);
 });
 
-test('transparent branches evaluate independent rear colors without a Glass node', () => {
+test('transparent branches mix independent RGB filter colors without rear capture', () => {
     const {node, output} = builder();
     const clear = color => node('Transparent', {color, rearColor: color});
     const graph = output(node('Mix', {a: clear([1,0,0]), b: clear([0,1,0]), factor: 0.5}));
     const plan = compileGraph(graph);
-    assert.ok(plan.volume);
-    const direct = emitFrame(plan).functions.split('vec3 graphTransparent(')[1].split('return straightThrough;')[0];
-    assert.match(direct, /vec2 uv = clamp\(entryUV/);
-    assert.doesNotMatch(direct, /roughness|frost|refract\(|for \(/);
-    assert.equal(emitFrame(plan).combine.match(/graphTransparent\(/g).length, 2);
+    assert.equal(plan.pureTransparent,true);
+    assert.equal(plan.volume,false);
+    const program = emitFrame(plan);
+    assert.doesNotMatch(program.functions, /graphTransparent\(/);
+    assert.match(program.combine, /mix\(transmittanceNode0, transmittanceNode1,/);
+    assert.equal(Object.values(program.uniforms).filter(({value}) => value.isVector3).length, 2);
 });
 
 test('rejects invalid output names and color connections to normal sockets', () => {
@@ -1534,4 +1535,281 @@ test('superseded asset framing does not update or jump the next camera', async (
     current = true;
     assert.equal(await reframeLoadedAsset(viewer, () => current), false);
     assert.deepEqual(calls, ['frame']);
+});
+
+test('graph calibration binds every primitive through production graph paths', async () => {
+    const {GLTFLoader} = await import('three/addons/loaders/GLTFLoader.js');
+    const glb = readFileSync(new URL('./public/static/image/color_calibration.glb', import.meta.url));
+    const gltf = await new GLTFLoader().parseAsync(glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength), '');
+    const data = gltf.parser.json.asset.extras.lkEyewear;
+    assert.equal(data.bindings.length, 62);
+    const resolve = await embeddedGraphs(gltf, 'Graph calibration');
+    const meshes = [];
+    gltf.scene.traverse(mesh => {
+        if (!mesh.isMesh) return;
+        mesh.userData.associations = gltf.parser.associations.get(mesh);
+        meshes.push(mesh);
+    });
+    assert.equal(meshes.length, 62);
+    assert(meshes.every(mesh => resolve(mesh)));
+    const plans = new Map(meshes.map(mesh => [mesh.material.name, compileGraph(resolve(mesh).graph)]));
+    for (const [name, plan] of plans) {
+        if (name.startsWith('Custom Glossy roughness')) {
+            assert.equal(plan.standalone, false);
+            assert.equal(plan.independent, true);
+            assert(plan.order.some(node => node.type === 'Glossy'));
+        }
+        if (name.startsWith('Standalone Glossy roughness')) assert.equal(plan.standalone, true);
+        if (name.startsWith('Target ')) assert.equal(plan.root.type, 'Emission');
+        if (name.startsWith('Transparent ')) {
+            assert.equal(plan.pureTransparent, true);
+            assert.equal(plan.volume, false);
+        }
+    }
+    assert(plans.get('Standalone Principled').native);
+    assert(!plans.get('Custom Principled').native);
+    const original = meshes.map(mesh => mesh.material);
+    const binding = bindModel(gltf.scene, resolve);
+    assert(binding.apply('graph'));
+    assert(meshes.every((mesh, i) => mesh.material !== original[i]));
+    const filters = meshes.filter(mesh => mesh.material.name.startsWith('Transparent '));
+    assert.equal(filters.length, 3);
+    for (const {material} of filters) {
+        assert.equal(material.blending, CustomBlending);
+        assert.equal(material.blendSrc, ZeroFactor);
+        assert.equal(material.blendDst, SrcColorFactor);
+        assert.equal(material.blendSrcAlpha, ZeroFactor);
+        assert.equal(material.blendDstAlpha, OneFactor);
+        assert.equal(material.transmission, 0);
+        assert.equal(material.toneMapped, false);
+        const shader = { uniforms: {}, vertexShader: ShaderLib.physical.vertexShader, fragmentShader: ShaderLib.physical.fragmentShader };
+        material.onBeforeCompile(shader);
+        assert.match(shader.fragmentShader, /gl_FragColor = vec4\(clamp\(graphTransmittance/);
+        assert.doesNotMatch(shader.fragmentShader, /graphTransparent\(/);
+    }
+    binding.restore();
+    assert(meshes.every((mesh, i) => mesh.material === original[i]));
+});
+
+test('pure Transparent mix filters RGB without capture and retains disabled closure weights', () => {
+    const {node, output} = builder();
+    const a = node('Transparent', {color:[0.8,0.25,0.1], rearColor:[1,1,1]});
+    const b = node('Transparent', {color:[0.25,0.25,0.25], rearColor:[1,1,1]});
+    const root = node('Mix', {a,b,factor:0.3});
+    const plan = compileGraph(output(root));
+    assert.equal(plan.pureTransparent,true);
+    assert.equal(plan.volume,false);
+    const program = emitFrame(plan,{},1,{disabledBsdfs:['Transparent']});
+    assert.equal(program.transparentMode,'multiply');
+    assert.match(program.combine,/transmittanceNode0 = vec3\(0.0\);/);
+    assert.match(program.combine,/mix\(transmittanceNode0, transmittanceNode1,/);
+    const gloss = node('Glossy',{color:[1,1,1],roughness:0.3});
+    const mixed = compileGraph(output(node('Mix',{a,b:gloss,factor:0.3})));
+    assert.equal(mixed.pureTransparent,false);
+    assert.equal(mixed.volume,true);
+});
+
+test('linear compositor inverts the Web ACES grading for uniform skyboxes', async () => {
+    const {acesSkyRadiance} = await import('./materials/rendering/linear-compositor.js');
+    const srgb = x => 255*(x <= .0031308 ? 12.92*x : 1.055*x**(1/2.4)-.055);
+    for (const rgb of [[248,249,254],[221,221,221],[250,240,230]]) {
+        for (const exposure of [.25,1,2.5]) {
+            const [r,g,b]=acesSkyRadiance(rgb,exposure).map(x=>x*exposure/.6);
+            const fit=x=>(x*(x+.0245786)-.000090537)/(x*(.983729*x+.432951)+.238081);
+            const x=fit(.59719*r+.35458*g+.04823*b);
+            const y=fit(.076*r+.90834*g+.01566*b);
+            const z=fit(.0284*r+.13383*g+.83777*b);
+            const actual=[1.60475*x-.53108*y-.07367*z,-.10208*x+1.10813*y-.00605*z,-.00327*x-.07276*y+1.07602*z].map(srgb);
+            assert(actual.every((v,i)=>Math.abs(v-rgb[i])<.02),actual);
+        }
+    }
+});
+
+test('linear compositor sky compensation is exposure-correct without ACES', async () => {
+    const {linearSkyRadiance} = await import('./materials/rendering/linear-compositor.js');
+    const srgb = x => 255*(x <= .0031308 ? 12.92*x : 1.055*x**(1/2.4)-.055);
+    for (const rgb of [[248,249,254],[221,221,221],[250,240,230]]) {
+        for (const exposure of [.25,1,2.5]) {
+            const actual=linearSkyRadiance(rgb,exposure).map(v=>srgb(v*exposure));
+            assert(actual.every((v,i)=>Math.abs(v-rgb[i])<.001),actual);
+        }
+    }
+});
+
+test('linear compositor reports unsupported HDR presentation modes', async () => {
+    const {createLinearGraphComposer} = await import('./materials/rendering/linear-compositor.js');
+    const {ACESFilmicToneMapping, NeutralToneMapping} = await import('three');
+    const statuses=[], probes=[];
+    const composer=createLinearGraphComposer({},()=>true,s=>statuses.push(s),s=>probes.push(s));
+    const scene={toneMapping:ACESFilmicToneMapping};
+    let rendered=0;
+    composer.setRenderer({extensions:{has:()=>false},render:()=>rendered++});
+    composer.setMainScene(scene);
+    composer.requestProbe();
+    composer.render();
+    assert.match(statuses[0],/no float render target/);
+    assert.match(probes[0],/no float render target/);
+    scene.toneMapping=NeutralToneMapping;
+    composer.render();
+    assert.match(statuses[1],/unsupported tone mapper/);
+    assert.equal(rendered,2);
+    composer.dispose();
+});
+
+test('linear compositor reads the selected HDR pixel before resolving to the display', async () => {
+    const {createLinearGraphComposer} = await import('./materials/rendering/linear-compositor.js');
+    const {DataUtils, LinearToneMapping} = await import('three');
+    const probes=[], order=[];
+    const composer=createLinearGraphComposer({},()=>true,()=>{},message=>probes.push(message));
+    const scene={toneMapping:LinearToneMapping};
+    let bound=null;
+    composer.setMainScene(scene);
+    composer.setRenderer({
+        extensions:{has:()=>true},
+        getCurrentViewport:v=>v.set(0,0,100,80),
+        getViewport:v=>v.set(0,0,100,80),
+        getScissor:v=>v.set(0,0,100,80),
+        getScissorTest:()=>false,
+        getRenderTarget:()=>bound,
+        setRenderTarget:target=>{bound=target;},
+        setViewport(){},setScissor(){},setScissorTest(){},
+        render:()=>order.push(bound?'HDR draw':'display resolve'),
+        readRenderTargetPixels(target,x,y,w,h,pixel) {
+            assert.equal(target,bound);
+            assert.deepEqual([x,y,w,h],[25,19,1,1]);
+            pixel.set([1.5,.25,0,1].map(DataUtils.toHalfFloat));
+            order.push('readback');
+        },
+    });
+    composer.requestProbe(.25,.75);
+    composer.render();
+    assert.deepEqual(order,['HDR draw','readback','display resolve']);
+    assert.deepEqual(probes,['Linear RGBA at (25, 60) of 100×80: 1.500, 0.250, 0.000, 1.000']);
+    composer.dispose();
+});
+
+test('mixed RGB correction supports native blending without extra capture', async () => {
+    const { graphMaterial } = await import('./materials/rendering/material.js');
+    const {node,output}=builder();
+    const a=node('Transparent',{color:[0.8,0.25,0.1],rearColor:[1,1,1]});
+    const b=node('Glossy',{color:[1,1,1],roughness:0.2});
+    const graph=output(node('Mix',{a,b,factor:0.3}));
+    const volume={diagnostics:{transparentMode:'native',glassTransmissionSource:'environment'},
+        frames:new Set(),capture:{rear:false,front:false,beyond:false},sceneFree:new Set(),
+        sharedTransmission:{value:0.25},rearTintEnabled:{value:true},rear:{value:null},beyond:{value:null}};
+    const material=graphMaterial(new MeshPhysicalMaterial(),{graph,textures:{}},1,MeshPhysicalMaterial,volume);
+    assert(material.userData.graphRgbBlend);
+    assert(volume.sceneFree.has(material));
+    assert.deepEqual(volume.capture,{rear:false,front:false,beyond:false});
+    const shader={uniforms:{},vertexShader:ShaderLib.physical.vertexShader,fragmentShader:ShaderLib.physical.fragmentShader};
+    material.onBeforeCompile(shader);
+    assert.equal(shader.uniforms.graphRgbCorrection.value,true);
+    assert.match(shader.fragmentShader,/graphResidual \* graphStraightBackground\(-vViewPosition\)/);
+    assert.match(shader.fragmentShader,/graphOpacity = 1.0 - graphMinT/);
+    material.dispose();
+});
+
+test('unblended RGB transmittance diagnostics preserve graph blend in final mode', async () => {
+    const { graphMaterial } = await import('./materials/rendering/material.js');
+    const {node,output}=builder();
+    const a=node('Transparent',{color:[.8,.25,.1],rearColor:[1,1,1]});
+    const b=node('Glossy',{color:[1,1,1],roughness:.2});
+    const graphs=[output(a),output(node('Mix',{a,b,factor:.3}))];
+    for(const graph of graphs) {
+        const make = visualization => {
+            const volume={diagnostics:{transparentMode:'native',glassTransmissionSource:'environment',transparentVisualization:visualization},
+                frames:new Set(),capture:{rear:false,front:false,beyond:false},sceneFree:new Set(),
+                sharedTransmission:{value:.25},rearTintEnabled:{value:true},rear:{value:null},beyond:{value:null}};
+            const material=graphMaterial(new MeshPhysicalMaterial(),{graph,textures:{}},1,MeshPhysicalMaterial,volume);
+            const shader={uniforms:{},vertexShader:ShaderLib.physical.vertexShader,fragmentShader:ShaderLib.physical.fragmentShader};
+            material.onBeforeCompile(shader);
+            return {material,shader};
+        };
+        const final=make('final'), debug=make('transmittance'), radiance=make('radiance');
+        assert.notEqual(debug.material.customProgramCacheKey(),final.material.customProgramCacheKey());
+        if (compileGraph(graph).pureTransparent) {
+            assert.match(debug.shader.fragmentShader,/gl_FragColor = vec4\(clamp\(graphTransmittance, 0.0, 1.0\), 1.0\)/);
+            assert.equal(final.material.blendSrc,ZeroFactor);
+            assert.equal(final.material.blendDst,SrcColorFactor);
+            assert.equal(debug.material.blendSrc,OneFactor);
+            assert.equal(debug.material.blendDst,ZeroFactor);
+            assert.match(radiance.shader.fragmentShader,/gl_FragColor = vec4\(0.0, 0.0, 0.0, 1.0\)/);
+        } else {
+            assert.match(final.shader.fragmentShader,/graphResidual \* graphStraightBackground/);
+            assert.match(radiance.shader.fragmentShader, /if \(graphShowRadiance\) \{ gl_FragColor = vec4\(max\(outgoingLight, vec3\(0.0\)\), 1.0\);/);
+            assert.match(debug.shader.fragmentShader,/vec3 graphDebugValue = clamp\(graphTransmittance, 0.0, 1.0\)/);
+            assert.match(debug.shader.fragmentShader,/if \(gl_FrontFacing\) gl_FragColor = vec4\(graphDebugValue, 1.0\)/);
+            assert.match(debug.shader.fragmentShader,/if \(!gl_FrontFacing && graphOpacity > 1e-6\)/);
+        }
+        for(const {material} of [final,debug,radiance])material.dispose();
+    }
+});
+
+test('241097 previews front blend inputs while retaining normal capture backfaces', async () => {
+    const root = await fixture('241097');
+    const binding = bindModel(root, root.resolve, undefined, root.scaleFactor);
+    const diagnostics = {transparentMode: 'native', glassTransmissionSource: 'scene'};
+    const temple = () => root.children.find(m => m.material.name === 'Colored Glass (Lumi)').material;
+    assert(binding.apply('graph', false, true, diagnostics));
+    const finalKey = temple().customProgramCacheKey();
+    const finalTransmission = temple().transmission;
+
+    for (const [visualization, preview] of [
+        ['straight-background-sample', /max\(graphStraightBackground\(-vViewPosition\), vec3\(0.0\)\), 1.0/],
+        ['rgb-correction-contribution', /max\(graphRgbContribution, vec3\(0.0\)\), 1.0/],
+        ['front-blend-source', /max\(outgoingLight \+ graphRgbContribution, vec3\(0.0\)\), 1.0/],
+        ['graph-opacity', /if \(graphHasCorrection\) graphOpacity = 1.0 - graphMinT;\s*if \(graphShowRadiance\) \{ gl_FragColor = vec4\(max\(vec3\(graphOpacity\), vec3\(0.0\)\), 1.0\);/]
+    ]) {
+        assert(binding.apply('graph', false, true, {...diagnostics, transparentVisualization: visualization}));
+        const material = temple();
+        const shader = shaderFor(material);
+        assert.notEqual(material.customProgramCacheKey(), finalKey);
+        assert.equal(material.transmission, finalTransmission);
+        assert.match(shader.fragmentShader, preview);
+        assert.match(shader.fragmentShader, /graphResidual \* graphStraightBackground\(-vViewPosition\)/);
+
+        material.side = BackSide;
+        material.onBeforeRender();
+        assert.equal(shader.uniforms.graphShowRadiance.value, false);
+        material.side = DoubleSide;
+        material.onBeforeRender();
+        assert.equal(shader.uniforms.graphShowRadiance.value, true);
+    }
+    assert(binding.apply('graph', false, true, {...diagnostics, rgbTransmissionCorrection: false,
+        transparentVisualization: 'rgb-correction-contribution'}));
+    assert.equal(shaderFor(temple()).uniforms.graphRgbCorrection.value, false);
+    binding.restore();
+});
+
+test('241097 can discard main front faces without changing transmission capture', async () => {
+    const root = await fixture('241097');
+    const binding = bindModel(root, root.resolve, undefined, root.scaleFactor);
+    const diagnostics = {transparentMode: 'native', glassTransmissionSource: 'scene'};
+    const temple = () => root.children.find(m => m.material.name === 'Colored Glass (Lumi)').material;
+    assert(binding.apply('graph', false, true, diagnostics));
+    const final = temple();
+    const finalKey = final.customProgramCacheKey();
+    const finalState = [final.side, final.transmission, final.blending, final.blendSrc, final.blendDst, final.depthWrite];
+
+    assert(binding.apply('graph', false, true, {...diagnostics, skipMainFrontFaces: true}));
+    const material = temple();
+    const shader = shaderFor(material);
+    assert.notEqual(material.customProgramCacheKey(), finalKey);
+    assert.deepEqual([material.side, material.transmission, material.blending, material.blendSrc, material.blendDst,
+        material.depthWrite], finalState);
+    assert.match(shader.fragmentShader,
+        /#ifndef FLIP_SIDED\s+if \(graphShowRadiance && gl_FrontFacing\) discard;\s+#endif\s+#include <clipping_planes_fragment>/);
+    assert.doesNotMatch(shader.fragmentShader, /if \(!graphShowRadiance\) discard/);
+
+    material.side = BackSide; // Three invokes the callback for the transmission capture on this side.
+    material.onBeforeRender();
+    assert.equal(shader.uniforms.graphShowRadiance.value, false);
+    material.side = DoubleSide; // The main draw runs the callback before splitting BackSide and FrontSide.
+    material.onBeforeRender();
+    assert.equal(shader.uniforms.graphShowRadiance.value, true);
+
+    assert(binding.apply('graph', false, true, {...diagnostics, skipMainFrontFaces: true,
+        transparentVisualization: 'front-blend-source'}));
+    assert.doesNotMatch(fragment(temple()), /if \(graphShowRadiance && gl_FrontFacing\) discard/);
+    binding.restore();
 });

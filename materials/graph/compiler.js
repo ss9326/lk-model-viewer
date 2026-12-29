@@ -35,7 +35,10 @@ export function compileGraph(graph) {
         ['Facing','Fresnel','FresnelLevels','LayerFresnel'].includes(n.type)) &&
         ['ior','transmission','coat','coatRoughness','specular'].every(k => typeof nativeRoot.inputs[k] === 'number')
         ? {node: nativeRoot, mix: root.type === 'Mix' ? root : null, normalImage: directNormal ? nativeNormalImage : null} : null;
-    const volume = !native && !!(glasses.length || clears.length || all('Diffuse').some(n => n.inputs.opacity !== 1) ||
+    // A graph containing only Transparent closures is an RGB filter, not a volume.
+    const pureTransparent = clears.length > 0 && order.every(n =>
+        types[n.type][0] !== 'surface' || ['Transparent', 'Mix', 'Add', 'Bump'].includes(n.type));
+    const volume = !pureTransparent && !native && !!(glasses.length || clears.length || all('Diffuse').some(n => n.inputs.opacity !== 1) ||
         principled.some(n => n.inputs.transmission !== 0 || n.inputs.alpha !== 1));
     const dynamic = order.some(n => n.inputs.normal || Object.entries(n.inputs).some(
         ([key, value]) => ['positive', 'unit', 'ior'].includes(types[n.type][1][key]) && value?.type
@@ -53,5 +56,5 @@ export function compileGraph(graph) {
         emissions.length > 1 || !sharedMap || dynamic ||
         order.some(n => !['Image','Facing','FresnelLevels','Transparent','Glass','Glossy','Emission','Mix','Bump'].includes(n.type) ||
             n.inputs.factor?.type === 'Channel'));
-    return {root, order, images, volume, standalone, independent, native, glass, transparent, emission, image, bump};
+    return {root, order, images, pureTransparent, volume, standalone, independent, native, glass, transparent, emission, image, bump};
 }

@@ -9,10 +9,14 @@ export const bumpGain = 10;
 // Emit each reachable operation once. Node indices are assigned in dependency
 // order, so user-supplied names never enter GLSL or program cache keys.
 export function emitFrame(plan, source, scale, diagnostics = {}) {
-    // Leave lenses, metal and other non-glass graphs unchanged.
-    if (!plan.glass) diagnostics = {};
+    // Leave lenses, metal and other graphs without glass or pure transparency unchanged.
+    if (!plan.glass && !plan.transparent) {
+        diagnostics = {transparentVisualization: diagnostics.transparentVisualization};
+    }
     if (plan.independent) return expressions(plan, source, scale, bumpGain, diagnostics);
     const mode = transparentMode(plan, diagnostics);
+    const radiance = diagnostics.transparentVisualization === 'radiance';
+    const glassSceneSample = plan.glass && diagnostics.transparentVisualization === 'glass-scene-sample';
     const uniforms = {};
     const lines = [];
     const curved = plan.order.some(n => n.type === 'Facing' && n.inputs.blend !== 0.5);
@@ -47,7 +51,10 @@ export function emitFrame(plan, source, scale, diagnostics = {}) {
                 if (mode !== 'volume') {
                     lines.push(`vec3 ${id} = vec3(0.0);`);
                     lines.push(`vec3 ${trans(n)} = ${color(p.color)};`);
-                } else lines.push(`vec3 ${id} = straightThrough * ${color(p.color)};`);
+                } else {
+                    const transmitted = `straightThrough * ${color(p.color)}`;
+                    lines.push(`vec3 ${id} = ${radiance ? 'graphShowRadiance ? vec3(0.0) : ' : ''}${transmitted};`);
+                }
                 break;
             case 'Glass':
                 // The transmitted color is the glass. Three's probe highlight stays
@@ -75,6 +82,9 @@ export function emitFrame(plan, source, scale, diagnostics = {}) {
         if (mode !== 'volume') {
             if (n.type === 'Bump') lines.push(`vec3 ${trans(n)} = ${trans(p.surface)};`);
             else if (['Glass', 'Emission', 'Glossy'].includes(n.type)) lines.push(`vec3 ${trans(n)} = vec3(0.0);`);
+        }
+        if (glassSceneSample && ['Transparent', 'Glossy', 'Emission'].includes(n.type)) {
+            lines.push(`if (graphShowRadiance) ${id} = vec3(0.0);`);
         }
         if (isBsdfDisabled(plan, diagnostics, n)) lines.push(`${id} = vec3(0.0);`);
     }

@@ -5,6 +5,7 @@ import { Scene } from 'three/src/scenes/Scene.js';
 import { Vector2 } from 'three/src/math/Vector2.js';
 import { Vector4 } from 'three/src/math/Vector4.js';
 import { Color } from 'three/src/math/Color.js';
+import transmissionPars from 'three/src/renderers/shaders/ShaderChunk/transmission_pars_fragment.glsl.js';
 import { isBsdfDisabled } from '../diagnostics.js';
 
 // Derive dependencies from the actual graph, not just the selected UI mode.
@@ -373,6 +374,9 @@ const refractedRay = /* glsl */ `
     vec3 coneX, coneY;
     coneAxes(dot(insideRay, insideRay) > 0.5 ? normalize(insideRay) : vec3(0.0, 0.0, 1.0), coneX, coneY);
     vec3 frostSum = vec3(0.0);
+    #ifdef GRAPH_GLASS_SCENE_SAMPLE
+        vec3 sceneSampleSum = vec3(0.0);
+    #endif
     float validCount = 0.0;
     // Keep authored roughness for radiance filtering, but test just the center ray.
     if (singleRayGlass) frostCount = 1;
@@ -477,6 +481,9 @@ const refractedRay = /* glsl */ `
             vec3 background = probeTransmission
                 ? glassProbeRadiance(outsideRay, -inward, material.roughness, material.ior)
                 : sceneBehind(sampleUV, material.roughness, material.ior);
+            #ifdef GRAPH_GLASS_SCENE_SAMPLE
+                sceneSampleSum += background;
+            #endif
             background *= pow(sharedTransmission, density * (thicknessAttenuationEnabled ? max(path / frameThickness, 1.0) : 1.0));
             // Only light crossing this interface acquires the second glass tint.
             if (effectiveRearModel != 0) {
@@ -504,13 +511,19 @@ const refractedRay = /* glsl */ `
         // Degenerate proxy ray: use one-interface probe refraction rather than
         // leaking the scene through a native transmission fallback.
         vec3 direction = dot(insideRay, insideRay) > 0.5 ? normalize(insideRay) : -normalize(normal);
-        totalDiffuse = (1.0 - entryF) * glassProbeRadiance(direction, -normalize(normal),
-            material.roughness, material.ior) * material.diffuseColor * pow(sharedTransmission, density);
+        vec3 probeSample = glassProbeRadiance(direction, -normalize(normal), material.roughness, material.ior);
+        totalDiffuse = (1.0 - entryF) * probeSample * material.diffuseColor * pow(sharedTransmission, density);
+        #ifdef GRAPH_GLASS_SCENE_SAMPLE
+            sceneSampleSum = probeSample;
+        #endif
         if (rearTintEnabled) totalDiffuse *= material.diffuseColor;
         totalDiffuse *= volumeAttenuation(frameThickness, attenuationColor, attenuationDistance);
         if (visualizeNativeFallback) usedCustomGlass = true;
     } else {
         #include <transmission_fragment>
+        #if defined(GRAPH_GLASS_SCENE_SAMPLE) && defined(USE_TRANSMISSION)
+            sceneSampleSum = graphNativeSceneSample;
+        #endif
         totalDiffuse *= pow(sharedTransmission, density);
         if (visualizeNativeFallback) usedNativeGlass = true;
     }
@@ -519,6 +532,10 @@ const refractedRay = /* glsl */ `
         // attenuation and rear-interface outcomes. The glass tint applies once.
         if (entryReflection) totalDiffuse += entryF * material.diffuseColor *
             getIBLRadiance(geometryViewDir, normal, material.roughness);
+    #endif
+    #ifdef GRAPH_GLASS_SCENE_SAMPLE
+        // Use the same ray weights as Glass, before shading each ray.
+        if (graphShowRadiance && useGlassTests) totalDiffuse = sceneSampleSum / max(validCount, 1.0);
     #endif
 `;
 
@@ -588,6 +605,7 @@ uniform bool parallelRearNormal;
 uniform bool singleRayGlass;
 uniform bool visualizeNativeFallback;
 uniform int glassTransmissionSource; // 0 = scene, 1 = environment
+uniform bool graphRgbCorrection;
 uniform bool glassEntryReflection;
 uniform int glassRearModel; // 0 = captured, 1 = sphere, 2 = slab
 // Per-fragment flags also cover graphs with more than one Glass node.
@@ -674,6 +692,23 @@ vec3 occludedFrame(vec3 background, vec2 uv) {
     vec4 next = textureLod(frameBeyond, clamp(uv, 0.0, 1.0), 0.0);
     if (next.a <= 0.0) return background;
     return background * next.rgb;
+}
+// Estimate the destination only for the chromatic residual. Do not use
+// refracted/blurred Glass radiance for the straight-through closure.
+vec3 graphStraightBackground(vec3 viewPosition) {
+    #ifdef USE_TRANSMISSION
+        if (glassTransmissionSource == 0) {
+            vec4 clip = projectionMatrix * vec4(viewPosition,1.0);
+            vec2 uv = clamp(0.5 + 0.5 * clip.xy / clip.w,0.0,1.0);
+            return textureLod(transmissionSamplerMap,uv,0.0).rgb;
+        }
+    #endif
+    #ifdef USE_ENVMAP
+        vec3 ray = normalize(viewPosition);
+        return getIBLRadiance(ray,ray,0.0);
+    #else
+        return vec3(0.0);
+    #endif
 }
 vec3 sceneBehind(vec2 uv, float blur, float rayIOR) {
     float alpha = blur * blur;
@@ -774,9 +809,22 @@ export function installVolume(material, volume, program) {
     }
     const nativeBlend = program.transparentMode === 'native';
     const dithered = program.transparentMode === 'dithered';
+    const visualization = volume.diagnostics.transparentVisualization ?? 'final';
+    const radiance = visualization === 'radiance';
+    const glassSceneSample = program.hasGlass && visualization === 'glass-scene-sample';
+    const straightBackgroundSample = program.hasGlass && nativeBlend && visualization === 'straight-background-sample';
+    const rgbCorrectionContribution = program.hasGlass && nativeBlend && visualization === 'rgb-correction-contribution';
+    const frontBlendSource = program.hasGlass && nativeBlend && visualization === 'front-blend-source';
+    const opacityPreview = nativeBlend && visualization === 'graph-opacity';
+    const debugUsesCorrection = rgbCorrectionContribution || frontBlendSource;
+    const debugUsesOpacity = opacityPreview || debugUsesCorrection;
+    const unblended = radiance || glassSceneSample || straightBackgroundSample || debugUsesOpacity;
+    if (glassSceneSample) material.defines.GRAPH_GLASS_SCENE_SAMPLE = 1;
+    const showRadiance = {value: true};
     // Retain transmission capture for Glass, but composite Transparent against
     // the actual framebuffer. Draw both faces and test against opaque depth.
     if (nativeBlend) {
+        material.userData.graphRgbBlend = true;
         material.transparent = true;
         material.depthWrite = !!volume.diagnostics.nativeDepthWrite;
         material.depthTest = true;
@@ -795,14 +843,46 @@ export function installVolume(material, volume, program) {
         material.side = DoubleSide;
         material.blending = NoBlending;
     }
+    if (unblended) material.userData.graphRgbBlend = true;
+    const doubleSided = material.side === DoubleSide;
+    const excludeCaptureBackfaces = doubleSided && !!volume.diagnostics.excludeGlassCaptureBackfaces;
+    const skipMainFrontFaces = program.hasGlass && nativeBlend && visualization === 'final' &&
+        !!volume.diagnostics.skipMainFrontFaces;
+    const distinguishPass = unblended || excludeCaptureBackfaces || skipMainFrontFaces;
+    if (distinguishPass) {
+        // Three draws transmission-buffer backfaces as BackSide. In the main
+        // pass the callback runs before Three splits DoubleSide into two draws.
+        material.onBeforeRender = () => { showRadiance.value = !doubleSided || material.side !== BackSide; };
+    }
     material.transmission = 1;
     material.thickness = 0.003 / scale;
     material.attenuationDistance = 0.003;
     material.customProgramCacheKey = () => key
         + (volume.front ? '-bounce' : '-direct')
-        + (volume.exitFresnel ? '-exit' : '');
+        + (volume.exitFresnel ? '-exit' : '')
+        + (excludeCaptureBackfaces ? '-exclude-capture-backfaces' : '')
+        + (skipMainFrontFaces ? '-skip-main-front' : '');
     material.onBeforeCompile = shader => {
         Object.assign(shader.uniforms, uniforms);
+        if (distinguishPass) {
+            shader.uniforms.graphShowRadiance = showRadiance;
+            shader.fragmentShader = 'uniform bool graphShowRadiance;\n' + shader.fragmentShader;
+        }
+        if (excludeCaptureBackfaces || skipMainFrontFaces) {
+            const captureFilter = excludeCaptureBackfaces ? 'if (!graphShowRadiance) discard;\n' : '';
+            // A Three BackSide draw reverses the GPU's face winding, so its
+            // back fragments can also have gl_FrontFacing == true.
+            const mainFilter = skipMainFrontFaces ? `#ifndef FLIP_SIDED
+                if (graphShowRadiance && gl_FrontFacing) discard;
+                #endif
+                ` : '';
+            shader.fragmentShader = shader.fragmentShader.replace('#include <clipping_planes_fragment>',
+                captureFilter + mainFilter + '#include <clipping_planes_fragment>');
+        }
+        if (glassSceneSample) shader.fragmentShader = 'vec3 graphNativeSceneSample;\n' + shader.fragmentShader;
+        const transmissionHelpers = glassSceneSample
+            ? transmissionPars.replace('vec3 attenuatedColor =', 'graphNativeSceneSample = transmittedLight.rgb;\nvec3 attenuatedColor =')
+            : '#include <transmission_pars_fragment>';
         program.prepare?.(shader);
         shader.uniforms.frameBack = volume.rear;
         shader.uniforms.frameRearEnabled = {value: requirements.rear};
@@ -820,6 +900,7 @@ export function installVolume(material, volume, program) {
         shader.uniforms.bypassTotalInternalReflection = {value: volume.diagnostics.bypassTIR ?? false};
         shader.uniforms.parallelRearNormal = {value: volume.diagnostics.parallelRearNormal ?? false};
         shader.uniforms.singleRayGlass = {value: volume.diagnostics.singleRayGlass ?? false};
+        shader.uniforms.graphRgbCorrection = {value: volume.diagnostics.rgbTransmissionCorrection ?? true};
         shader.uniforms.glassTransmissionSource = {value: volume.diagnostics.glassTransmissionSource === 'environment' ? 1 : 0};
         shader.uniforms.glassEntryReflection = {value: volume.diagnostics.glassEntryReflection ?? false};
         shader.uniforms.glassRearModel = {value: volume.diagnostics.glassRearModel === 'sphere' ? 1 :
@@ -847,7 +928,7 @@ export function installVolume(material, volume, program) {
         ).replace(
             // Insert helpers last. They contain their own transmission fallback.
             '#include <transmission_pars_fragment>',
-            '#include <transmission_pars_fragment>\n' + (volume.front ? '#define FRAME_BOUNCE\n' : '') +
+            transmissionHelpers + '\n' + (volume.front ? '#define FRAME_BOUNCE\n' : '') +
                 (volume.exitFresnel ? '#define EXIT_FRESNEL\n' : '') +
                 declarations + '\n' + volumeFunctions + (program.functions ?? '')
         ).replace(
@@ -861,6 +942,22 @@ export function installVolume(material, volume, program) {
                     : vec3(0.1, 0.85, 0.25);
             }`
         );
+        // totalDiffuse holds the graph result before Three applies native clearcoat.
+        // Show the linear source term before opacity normalization and destination blending.
+        const debugColor = opacityPreview ? 'vec3(graphOpacity)' :
+            frontBlendSource ? 'outgoingLight + graphRgbContribution' :
+            rgbCorrectionContribution ? 'graphRgbContribution' :
+            straightBackgroundSample ? 'graphStraightBackground(-vViewPosition)' :
+            glassSceneSample ? 'totalDiffuse' : 'outgoingLight';
+        const debugOutput = `gl_FragColor = vec4(max(${debugColor}, vec3(0.0)), 1.0);`;
+        const output = final => unblended ? `if (graphShowRadiance) { ${debugOutput} } else {\n${final}\n}` : final;
+        if (unblended) {
+            shader.uniforms.visualizeNativeFallback.value = false;
+            if (!nativeBlend && !dithered) {
+                shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>',
+                    output('#include <opaque_fragment>'));
+            }
+        }
         if (nativeBlend || dithered) {
             // Both modes reduce RGB transmittance only at the output boundary.
             const opacity = `#ifdef USE_CLEARCOAT
@@ -872,20 +969,48 @@ export function installVolume(material, volume, program) {
                 // its object-position hash. Normalize accepted radiance before tone mapping.
                 shader.fragmentShader = shader.fragmentShader
                     .replace('#include <alphahash_fragment>', '')
-                    .replace('#include <opaque_fragment>', `${opacity}
+                    .replace('#include <opaque_fragment>', output(`${opacity}
                         diffuseColor.a = graphOpacity;
                         #include <alphahash_fragment>
-                        gl_FragColor = vec4(outgoingLight / max(graphOpacity, 1e-6), 1.0);`);
+                        gl_FragColor = vec4(outgoingLight / max(graphOpacity, 1e-6), 1.0);`));
             } else {
+                // Backfaces can be drawn into Three's transmission buffer.
+                // Keep those draws unchanged when visualizing the front surface.
+                const debugValue = visualization === 'transmittance'
+                    ? 'clamp(graphTransmittance, 0.0, 1.0)' : null;
+                const rgbOpacity = `
+                    // Hardware alpha blend can carry one scalar transmittance.
+                    // Keep its minimum channel on the actual framebuffer and
+                    // add only the missing chromatic contribution from the
+                    // already-captured opaque scene or the HDR probe.
+                    vec3 graphT = clamp(graphTransmittance,0.0,1.0);
+                    float graphMinT = min(graphT.r,min(graphT.g,graphT.b));
+                    vec3 graphResidual = graphT - vec3(graphMinT);
+                    bool graphHasCorrection = graphRgbCorrection && max(graphResidual.r,max(graphResidual.g,graphResidual.b)) > 1e-4;
+                    if (graphHasCorrection) graphOpacity = 1.0 - graphMinT;
+                `;
+                const correction = `
+                    vec3 graphRgbContribution = vec3(0.0);
+                    if (graphHasCorrection)
+                        graphRgbContribution = graphResidual * graphStraightBackground(-vViewPosition);
+                `;
                 // Map unassociated radiance, then associate once in display space;
                 // exact only for neutral T in a linear, non-tone-mapped target.
                 shader.fragmentShader = shader.fragmentShader.replace(
                     '#include <opaque_fragment>',
                     `${opacity}
-                    gl_FragColor = vec4(graphOpacity > 1e-6 ? outgoingLight / graphOpacity : outgoingLight, graphOpacity);`
+                    ${debugValue ? `vec3 graphDebugValue = ${debugValue};` : ''}
+                    ${debugUsesOpacity ? rgbOpacity : ''}
+                    ${debugUsesCorrection ? correction : ''}
+                    ${output(`
+                    ${debugUsesOpacity ? '' : rgbOpacity}
+                    ${debugUsesCorrection ? '' : correction}
+                    outgoingLight += graphRgbContribution;
+                    gl_FragColor = vec4(graphOpacity > 1e-6 ? outgoingLight / graphOpacity : outgoingLight, graphOpacity);
+                    ${debugValue ? 'if (gl_FrontFacing) gl_FragColor = vec4(graphDebugValue, 1.0);' : ''}`)}`
                 ).replace(
                     '#include <premultiplied_alpha_fragment>',
-                    'if (graphOpacity > 1e-6) gl_FragColor.rgb *= graphOpacity;'
+                    `if (${unblended ? '!graphShowRadiance && ' : ''}${debugValue ? '!gl_FrontFacing && ' : ''}graphOpacity > 1e-6) gl_FragColor.rgb *= graphOpacity;`
                 );
             }
         }

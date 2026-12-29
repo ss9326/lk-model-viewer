@@ -74,6 +74,9 @@ vec3 graphBump(vec3 n, float height) {
 // All view-space lighting is evaluated before Three applies tone mapping.
 export function expressions(plan, source = {}, scale = 1, bumpGain = 1, diagnostics = {}, native = false) {
     const mode = native ? 'volume' : transparentMode(plan, diagnostics);
+    const radiance = plan.volume && diagnostics.transparentVisualization === 'radiance';
+    const glassSceneSample = plan.glass && diagnostics.transparentVisualization === 'glass-scene-sample';
+    const through = expression => radiance ? `(graphShowRadiance ? vec3(0.0) : ${expression})` : expression;
     const uniforms = {}, declarations = [], lines = [], normalLines = [];
     function param(v, type = 'float') {
         if (v?.type === 'Channel') return 'sample' + v.image.index + '.' + (v.channel === 'alpha' ? 'a' : v.channel);
@@ -187,7 +190,7 @@ export function expressions(plan, source = {}, scale = 1, bumpGain = 1, diagnost
                 }
                 if (p.coat !== 0) lines.push(`${id} = mix(${id}, graphReflection(geometryViewDir,${normal},${param(p.coatRoughness)}), ${param(p.coat)}*mix(0.04,1.0,pow(${facing},5.0)));`);
                 lines.push(`${id} += ${param(p.emission)} * ${param(p.emissionStrength)};`);
-                if (p.alpha !== 1) lines.push(`${id} = mix(graphTransparent(material,${normal},vec3(1.0)),${id},clamp(${param(p.alpha)},0.0,1.0));`);
+                if (p.alpha !== 1) lines.push(`${id} = mix(${through(`graphTransparent(material,${normal},vec3(1.0))`)},${id},clamp(${param(p.alpha)},0.0,1.0));`);
                 break;
             }
             case 'Emission': emit(`${param(p.color)} * ${param(p.strength)}`); break;
@@ -195,14 +198,14 @@ export function expressions(plan, source = {}, scale = 1, bumpGain = 1, diagnost
                 if (mode !== 'volume') {
                     emit('vec3(0.0)');
                     lines.push(`vec3 ${trans(n)} = ${param(p.color)};`);
-                } else emit(`graphTransparent(material, normal, ${param(p.rearColor)}) * ${param(p.color)}`);
+                } else emit(through(`graphTransparent(material, normal, ${param(p.rearColor)}) * ${param(p.color)}`));
                 break;
             case 'Glossy':
                 emit(`${param(p.color)} * graphReflection(geometryViewDir, ${normal}, ${param(diagnostics.glossyRoughness ?? p.roughness)})`);
                 break;
             case 'Diffuse': {
                 const lit = `${param(p.color)} * graphDiffuse(${normal})`;
-                emit(p.opacity === 1 ? lit : `mix(graphTransparent(material, normal, vec3(1.0)), ${lit}, ${param(p.opacity)})`);
+                emit(p.opacity === 1 ? lit : `mix(${through('graphTransparent(material, normal, vec3(1.0))')}, ${lit}, ${param(p.opacity)})`);
                 break;
             }
             case 'Glass': {
@@ -213,7 +216,7 @@ export function expressions(plan, source = {}, scale = 1, bumpGain = 1, diagnost
                     ${g}.diffuseColor = ${param(p.color)};
                     ${g}.specularColor = vec3(pow((${g}.ior - 1.0) / (${g}.ior + 1.0), 2.0));`);
                 emit(`graphGlass(${g}, ${normal}, geometryViewDir, ${param(p.attenuation)}, true)`);
-                if (p.clearcoat !== 0) lines.push(`${id} = mix(${id}, graphReflection(geometryViewDir, ${normal}, ${param(p.coatRoughness)}),
+                if (p.clearcoat !== 0) lines.push(`${glassSceneSample ? 'if (!graphShowRadiance) ' : ''}${id} = mix(${id}, graphReflection(geometryViewDir, ${normal}, ${param(p.coatRoughness)}),
                     ${param(p.clearcoat)} * mix(0.04, 1.0, pow(${facing}, 5.0)));`);
                 break;
             }
@@ -227,7 +230,13 @@ export function expressions(plan, source = {}, scale = 1, bumpGain = 1, diagnost
                 lines.push(`vec3 ${trans(n)} = vec3(0.0);`);
             }
         }
-        if (isBsdfDisabled(plan, diagnostics, n)) lines.push(`${id} = vec3(0.0);`);
+        if (glassSceneSample && ['Transparent', 'Glossy', 'Emission', 'Diffuse', 'Principled', 'Translucent'].includes(n.type)) {
+            lines.push(`if (graphShowRadiance) ${id} = vec3(0.0);`);
+        }
+        if (isBsdfDisabled(plan, diagnostics, n)) {
+            lines.push(`${id} = vec3(0.0);`);
+            if (mode !== 'volume' && n.type === 'Transparent') lines.push(`${trans(n)} = vec3(0.0);`);
+        }
     }
     let nativeExpressions;
     if (native) {

@@ -3,7 +3,7 @@ import { expressions } from './expressions.js';
 import { bumpGain } from './shader-builder.js';
 import { configureSampler } from './textures.js';
 
-export function nativePrincipled(m, plan, maps, scale) {
+export function nativePrincipled(m, plan, maps, scale, radiance = false) {
     const {node, mix, normalImage} = plan.native, p = node.inputs;
     m.ior = p.ior;
     m.transmission = p.transmission;
@@ -40,11 +40,20 @@ export function nativePrincipled(m, plan, maps, scale) {
     const dynamic = !Array.isArray(p.baseColor) || !Array.isArray(p.emission) ||
         ['alpha','roughness','metallic','emissionStrength'].some(k => typeof p[k] !== 'number') ||
         (mix && typeof mix.inputs.factor !== 'number') || (p.normal && !normalImage);
-    if (!dynamic) return m;
+    const showRadiance = radiance && (m.transparent || m.transmission > 0);
+    const writeRadiance = shader => {
+        shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>',
+            'gl_FragColor = vec4(outgoingLight * diffuseColor.a, 1.0);');
+    };
+    if (!dynamic) {
+        if (showRadiance) m.onBeforeCompile = writeRadiance;
+        return m;
+    }
     const program = expressions(plan, maps, scale, bumpGain, {}, true);
     const v = program.nativeExpressions;
-    m.customProgramCacheKey = () => JSON.stringify(['native-principled', program.declarations, program.valueLines, program.normalLines, v]);
+    m.customProgramCacheKey = () => JSON.stringify(['native-principled', program.declarations, program.valueLines, program.normalLines, v, showRadiance]);
     m.onBeforeCompile = shader => {
+        if (showRadiance) writeRadiance(shader);
         program.prepare(shader);
         Object.assign(shader.uniforms, program.uniforms);
         shader.fragmentShader = shader.fragmentShader

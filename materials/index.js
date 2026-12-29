@@ -23,9 +23,11 @@ export function bindModel(root, resolve, scene, scale = 1) {
     const rearTintEnabled = {value: true};
     const replacements = new Map();
     let release;
+    let needsLinearBlend = false;
     function restore() {
         release?.();
         release = undefined;
+        needsLinearBlend = false;
         for (const { mesh, original } of meshes) mesh.material = original;
         for (const variants of replacements.values()) {
             for (const variant of variants.values()) variant.dispose();
@@ -34,6 +36,7 @@ export function bindModel(root, resolve, scene, scale = 1) {
     }
     return {
         restore,
+        get needsLinearBlend() { return needsLinearBlend; },
         setRearTint(enabled) {
             rearTintEnabled.value = enabled;
         },
@@ -52,7 +55,9 @@ export function bindModel(root, resolve, scene, scale = 1) {
                     if (!variants.has(entry)) {
                         variants.set(entry, graphMaterial(source, entry, scale, Physical ?? MeshPhysicalMaterial, volume));
                     }
-                    return variants.get(entry);
+                    const result = variants.get(entry);
+                    needsLinearBlend ||= !!(result.userData.graphRgbBlend || result.transparent);
+                    return result;
                 };
                 mesh.material = Array.isArray(original) ? original.map(swap) : swap(original);
             }

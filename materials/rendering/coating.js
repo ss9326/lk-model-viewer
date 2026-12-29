@@ -3,11 +3,11 @@ import { Vector3 } from 'three/src/math/Vector3.js';
 
 // LENSES covers the faces, while Lense_Refract covers the bevel. Use the
 // nominal transmission on the faces and shade only the front surface.
-export function gradientCoating(material, p, sharedTransmission) {
+export function gradientCoating(material, p, sharedTransmission, radiance = false) {
     material.side = FrontSide;
     material.transparent = true;
     material.depthWrite = false;
-    material.customProgramCacheKey = () => 'gradient-coating';
+    material.customProgramCacheKey = () => 'gradient-coating' + (radiance ? '-radiance' : '');
     material.onBeforeCompile = shader => {
         shader.uniforms.sharedTransmission = sharedTransmission;
         for (const [key, value] of Object.entries(p)) {
@@ -39,19 +39,19 @@ export function gradientCoating(material, p, sharedTransmission) {
             float neutral = min(tint.r, min(tint.g, tint.b));
             diffuseColor.a = 1.0 - sharedTransmission * neutral * (1.0 - coat_gloss) * (1.0 - outer);
             vec3 inner = mix(sharedTransmission * (tint - vec3(neutral)), tint * env, coat_gloss);
-            outgoingLight = mix(inner, coat_highlight * env, outer) / max(diffuseColor.a, 0.0001);
-            #include <opaque_fragment>
+            ${radiance ? 'gl_FragColor = vec4(mix(inner, coat_highlight * env, outer), 1.0);'
+                : 'outgoingLight = mix(inner, coat_highlight * env, outer) / max(diffuseColor.a, 0.0001);\n#include <opaque_fragment>'}
         `);
     };
 }
 
-export function clearPad(material, p) {
+export function clearPad(material, p, radiance = false) {
     material.transparent = true;
     material.depthWrite = false;
     material.color.setRGB(...p.color);
     material.ior = p.ior;
     material.roughness = p.roughness;
-    material.customProgramCacheKey = () => 'clear-pad';
+    material.customProgramCacheKey = () => 'clear-pad' + (radiance ? '-radiance' : '');
     material.onBeforeCompile = shader => {
         shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
             float edge = 1.0 - clamp(abs(dot(normal, geometryViewDir)), 0.0, 1.0);
@@ -61,7 +61,7 @@ export function clearPad(material, p) {
             #ifdef USE_ENVMAP
                 outgoingLight = diffuseColor.rgb * getIBLRadiance(geometryViewDir, normal, material.roughness);
             #endif
-            #include <opaque_fragment>
+            ${radiance ? 'gl_FragColor = vec4(outgoingLight * diffuseColor.a, 1.0);' : '#include <opaque_fragment>'}
         `);
     };
 }
@@ -100,16 +100,18 @@ const lens = /* glsl */ `
     outgoingLight = reflected * eyewearCoating(cosine) * (coatingAlpha / diffuseColor.a);
 `;
 
-export function coatLens(material, volume) {
+export function coatLens(material, volume, radiance = false) {
     material.transparent = true;
     material.depthWrite = false;
-    material.customProgramCacheKey = () => 'eyewear-lens';
+    material.customProgramCacheKey = () => 'eyewear-lens' + (radiance ? '-radiance' : '');
     material.onBeforeCompile = shader => {
         // Keep Three's normal handling, filtered environment, tone mapping and output encoding.
         shader.uniforms.sharedTransmission = volume.sharedTransmission;
         shader.fragmentShader = 'uniform float sharedTransmission;\n' + coating + shader.fragmentShader.replace(
             '#include <opaque_fragment>',
-            reflection + lens + '\n#include <opaque_fragment>'
+            reflection + (radiance
+                ? 'gl_FragColor = vec4(reflected * eyewearCoating(cosine) * (0.025 + 0.25 * facing), 1.0);'
+                : lens + '\n#include <opaque_fragment>')
         );
     };
 }
