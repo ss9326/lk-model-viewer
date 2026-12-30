@@ -135,11 +135,11 @@
                 min-width: 125px;
             }
 
-            #bsdf-tests summary, #volume-settings summary { cursor: pointer; }
-            #bsdf-tests label, #volume-settings label { display: block; margin-top: 5px; }
-            #bsdf-tests select, #transparent-visualization { display: block; width: 100%; }
-            #bsdf-tests button { margin-top: 6px; }
-            #bsdf-tests small { display: block; max-width: 185px; line-height: 1.4; margin-top: 6px; }
+            .bsdf-tests summary { cursor: pointer; }
+            .bsdf-tests label { display: block; margin-top: 5px; }
+            .bsdf-tests select { display: block; width: 100%; }
+            .bsdf-tests button { margin-top: 6px; }
+            .bsdf-tests small { display: block; max-width: 185px; line-height: 1.4; margin-top: 6px; }
 
             .change-button {
                 height: 26px;
@@ -243,7 +243,7 @@
                 }
             }
         </style>
-      <script type="module" crossorigin src="/lk-model-viewer/assets/main-bKsj_UZf.js"></script>
+      <script type="module" crossorigin src="/lk-model-viewer/assets/main-BOMjzL6W.js"></script>
     </head>
     <body>
         <div id="test-controls-container" class="is-collapsed">
@@ -267,109 +267,98 @@
                     <input id="glb-file-input" type="file" accept=".glb,.zip,model/gltf-binary,application/zip" hidden multiple>
                 </div>
             </div>
-            <div id="env-controls" class="test-controls">
-                <button id="change-env-button" class="change-button">Change Env</button>
-                <div id="env-name" class="test-control-value"></div>
-                <div>
-                    <button id="browse-env-button" type="button">Browse HDR/JPG</button>
-                    <input id="env-file-input" type="file" accept=".hdr,.jpg,.jpeg,.zip,application/zip" hidden multiple>
-                </div>                
-            </div>     
-            <div id="skybox-controls" class="test-controls">
-                <button id="change-skybox-button" class="change-button">Change Skybox</button>
-                <div id="skybox-name" class="test-control-value"></div>
-            </div>       
-            <div id="tonemapping-controls" class="test-controls">
-                <label for="tone-mapping-select">Tone Mapping</label>
-                <select id="tone-mapping-select"></select>
-            </div>            
-            <div id="transform-controls" class="test-controls">
-                <div>Camera vertical FOV: <span id="camera-fov-value" class="test-control-value">—</span></div>
-                <label>
-                    <input id="auto-ground" type="checkbox">
-                    Auto-ground
-                </label>
-                <label>
-                    <input id="flip-x" type="checkbox">
-                    Flip X
-                </label>
-            </div>
-            <div id="exposure-controls" class="test-controls">
-                <label for="exposure-slider">Exposure</label>
-                <input id="exposure-slider" type="range" min="0.25" max="2.5" step="0.05" value="1.0">
-                <span id="exposure-value" class="test-control-value">1.0</span>
-            </div>
-            <div id="tint-controls" class="test-controls" hidden>
-                <label for="transparent-visualization">Graph output</label>
-                <select id="transparent-visualization">
-                    <option value="final">Final render</option>
-                    <option value="transmittance">RGB transmittance (unblended)</option>
-                    <option value="radiance">Surface radiance (unblended)</option>
-                    <option value="glass-scene-sample">Glass Scene Sample</option>
-                </select>
-                <details id="volume-settings">
-                    <summary>Volume settings</summary>
-                    <label><input id="rear-tint" type="checkbox" checked> Rear surface tint</label>
-                    <label><input id="thickness-attenuation" type="checkbox" checked> Thickness attenuation</label>
-                    <label><input id="frame-overlap" type="checkbox" checked> Frame overlap</label>
+            <div id="bsdf-controls" class="test-controls" hidden>
+                <details id="color-lighting-controls" class="bsdf-tests">
+                    <summary>Color and Lighting</summary>
+                    <div id="env-controls" class="test-controls">
+                        <button id="change-env-button" class="change-button">Change Env</button>
+                        <div id="env-name" class="test-control-value"></div>
+                        <div>
+                            <button id="browse-env-button" type="button">Browse HDR/JPG</button>
+                            <input id="env-file-input" type="file" accept=".hdr,.jpg,.jpeg,.zip,application/zip" hidden multiple>
+                        </div>                
+                    </div>     
+                    <div id="skybox-controls" class="test-controls">
+                        <button id="change-skybox-button" class="change-button">Change Skybox</button>
+                        <div id="skybox-name" class="test-control-value"></div>
+                    </div>         
+                    <div id="tonemapping-controls">
+                        <label for="tone-mapping-select">Tone Mapping</label>
+                        <select id="tone-mapping-select"></select>
+                    </div>                    
+                    <div id="exposure-controls">
+                        <label for="exposure-slider">Exposure</label>
+                        <input id="exposure-slider" type="range" min="0.25" max="2.5" step="0.05" value="1.0">
+                        <span id="exposure-value" class="test-control-value">1.0</span>
+                    </div>      
                 </details>
-                <details id="bsdf-tests">
-                    <summary>BSDF tests</summary>
+                <details id="lighting-transforms" class="bsdf-tests">
+                    <summary>Transforms</summary>
+                    <div id="transform-controls">
+                        <label><input id="auto-ground" type="checkbox">Auto-ground</label>
+                        <label><input id="flip-x" type="checkbox">Flip X</label>
+                    </div>                
+                    <div>Camera vertical FOV: <span id="camera-fov-value" class="test-control-value">—</span></div>                
+                </details>                
+                <details id="bsdf-tests" class="bsdf-tests">
+                    <summary>BSDF toggles</summary>
                     <label><input type="checkbox" name="bsdf-test" value="Transparent" checked> Transparent BSDF</label>
                     <label><input type="checkbox" name="bsdf-test" value="Glass" checked> Glass BSDF</label>
                     <label><input type="checkbox" name="bsdf-test" value="Glossy" checked> Glossy BSDF</label>
                     <label><input type="checkbox" name="bsdf-test" value="Emission" checked> Emission</label>
-                    <details id="transparent-tests">
-                        <summary>Transparent BSDF settings</summary>
-                        <label for="transparent-mode">Transparency mode</label>
-                        <select id="transparent-mode">
-                            <option value="native">Native blending (scalar)</option>                            
-                            <option value="volume">Volume (existing)</option>
-                            <option value="dithered">Dithered (Alpha Hash)</option>
-                        </select>
-                        <label><input id="native-depth-write" type="checkbox" checked> Depth Write (Native blending)</label>
-                        <label><input id="rgb-transmission-correction" type="checkbox" checked> RGB transmission correction (Mixed graphs)</label>
-                        <label><input id="linear-graph-blending" type="checkbox" checked> Linear HDR blending (ACES / Linear)</label>
-                        <label><input id="preserve-graph-skybox" type="checkbox" checked> Preserve uniform skybox display color</label>
-                        <small>Linear blending grades the composed scene once. Disable for the faster display-space comparison.</small>
-                        <small id="graph-blend-status">HDR inactive</small>
-                        <button id="graph-blend-probe" type="button">Read HDR background pixel</button>
-                        <small id="graph-blend-probe-result"></small>
-                    </details>
-                    <details id="glass-ray-tests">
-                        <summary>Glass BSDF settings</summary>
-                        <label><input id="standard-glass" type="checkbox"> Force Standard Transmission</label>
-                        <label for="glass-transmission-source">Glass transmission source</label>
-                        <select id="glass-transmission-source">
-                            <option value="scene">Scene</option>
-                            <option value="environment">Environment (HDR)</option>
-                        </select>
-                        <label><input id="exclude-glass-capture-backfaces" type="checkbox"> Exclude graph backfaces from scene capture</label>
-                        <label><input id="glass-entry-reflection" type="checkbox" checked> Entry Fresnel reflection</label>
-                        <label for="glass-rear-model">Rear geometry model</label>
-                        <select id="glass-rear-model">
-                            <option value="sphere">Sphere</option>
-                            <option value="slab">Slab</option>
-                            <option value="captured">Captured</option>
-                        </select>
-                        <label for="glass-roughness-test">Glass roughness</label>
-                        <select id="glass-roughness-test">
-                            <option value="">Authored</option>
-                            <option value="0">0.0</option>
-                            <option value="0.25">0.25</option>
-                            <option value="0.5">0.5</option>
-                            <option value="0.75">0.75</option>
-                            <option value="1">1.0</option>
-                        </select>
-                        <label><input id="exit-fresnel" type="checkbox" checked> Exit Fresnel</label>
-                        <label><input id="exit-refraction" type="checkbox" checked> Exit refraction</label>
-                        <label><input id="single-ray-glass" type="checkbox" checked> Single-ray Glass</label>
-                        <label><input id="internal-reflection" type="checkbox"> Internal reflection</label>
-                        <label><input id="bypass-tir" type="checkbox"> Bypass total internal reflection</label>
-                        <label><input id="parallel-rear-normal" type="checkbox"> Assume parallel rear surface</label>
-                        <label><input id="visualize-native-fallback" type="checkbox"> Visualize native fallback</label>
-                        <small>Green = custom (including probe fallback), red = native, yellow = both. Force native overrides these tests. Parallel rear applies only to Captured.</small>
-                    </details>
+                    <button id="reset-bsdf-tests" type="button">Reset BSDF tests</button>
+                </details>
+                <details id="transparent-tests" class="bsdf-tests">
+                    <summary>Transparent BSDF settings</summary>
+                    <label for="transparent-mode">Transparency mode</label>
+                    <select id="transparent-mode">
+                        <option value="native">Native blending (scalar)</option>                            
+                        <option value="volume">Volume (existing)</option>
+                        <option value="dithered">Dithered (Alpha Hash)</option>
+                    </select>
+                    <label><input id="native-depth-write" type="checkbox" checked> Depth Write (Native blending)</label>
+                    <label><input id="rgb-transmission-correction" type="checkbox" checked> RGB transmission correction (Mixed graphs)</label>
+                    <label><input id="linear-graph-blending" type="checkbox" checked> Linear HDR blending (ACES / Linear)</label>
+                    <label><input id="preserve-graph-skybox" type="checkbox" checked> Preserve uniform skybox display color</label>
+                    <small>Linear blending grades the composed scene once. Disable for the faster display-space comparison.</small>
+                    <small id="graph-blend-status">HDR inactive</small>
+                </details>
+                <details id="glass-ray-tests" class="bsdf-tests">
+                    <summary>Glass BSDF settings</summary>
+                    <label><input id="standard-glass" type="checkbox"> Force Standard Transmission</label>
+                    <label for="glass-transmission-source">Glass transmission source</label>
+                    <select id="glass-transmission-source">
+                        <option value="scene">Scene</option>
+                        <option value="environment">Environment (HDR)</option>
+                    </select>
+                    <label><input id="exclude-glass-capture-backfaces" type="checkbox"> Exclude graph backfaces from scene capture</label>
+                    <label><input id="glass-entry-reflection" type="checkbox" checked> Entry Fresnel reflection</label>
+                    <label for="glass-rear-model">Rear geometry model</label>
+                    <select id="glass-rear-model">
+                        <option value="sphere">Sphere</option>
+                        <option value="slab">Slab</option>
+                        <option value="captured">Captured</option>
+                    </select>
+                    <label for="glass-roughness-test">Glass roughness</label>
+                    <select id="glass-roughness-test">
+                        <option value="">Authored</option>
+                        <option value="0">0.0</option>
+                        <option value="0.25">0.25</option>
+                        <option value="0.5">0.5</option>
+                        <option value="0.75">0.75</option>
+                        <option value="1">1.0</option>
+                    </select>
+                    <label><input id="exit-fresnel" type="checkbox" checked> Exit Fresnel</label>
+                    <label><input id="exit-refraction" type="checkbox" checked> Exit refraction</label>
+                    <label><input id="single-ray-glass" type="checkbox" checked> Single-ray Glass</label>
+                    <label><input id="internal-reflection" type="checkbox"> Internal reflection</label>
+                    <label><input id="bypass-tir" type="checkbox"> Bypass total internal reflection</label>
+                    <label><input id="parallel-rear-normal" type="checkbox"> Assume parallel rear surface</label>
+                    <label><input id="visualize-native-fallback" type="checkbox"> Visualize native fallback</label>
+                    <small>Green = custom (including probe fallback), red = native, yellow = both. Force native overrides these tests. Parallel rear applies only to Captured.</small>
+                </details>
+                <details id="glossy-tests" class="bsdf-tests">
+                    <summary>Glossy BSDF settings</summary>
                     <label for="glossy-roughness-test">Glossy roughness</label>
                     <select id="glossy-roughness-test">
                         <option value="">Authored</option>
@@ -379,8 +368,31 @@
                         <option value="0.75">0.75</option>
                         <option value="1">1.0</option>
                     </select>
-                    <small>Glass-containing materials only. Disabled nodes contribute zero; authored Mix factors stay unchanged. All checked restores the full graph.</small>
-                    <button id="reset-bsdf-tests" type="button">Reset BSDF tests</button>
+                </details>
+                <details id="volume-settings" class="bsdf-tests">
+                    <summary>Advanced Volume Settings</summary>
+                    <label><input id="rear-tint" type="checkbox" checked> Rear surface tint</label>
+                    <label><input id="thickness-attenuation" type="checkbox" checked> Thickness attenuation</label>
+                    <label><input id="frame-overlap" type="checkbox" checked> Frame overlap</label>
+                    <small>These affect Glass transmission and the legacy Volume transparency path.</small>
+                </details>
+                <details id="debug-visualization" class="bsdf-tests">
+                    <summary>Debug Visualization</summary>
+                    <label for="transparent-visualization">Graph output</label>
+                    <select id="transparent-visualization">
+                        <option value="final">Final render</option>
+                        <option value="graph-opacity">Graph Opacity</option>
+                        <option value="transmittance">RGB transmittance (unblended)</option>
+                        <option value="radiance">Surface radiance (unblended)</option>
+                        <option value="glass-scene-sample">Glass Scene Sample</option>
+                        <option value="straight-background-sample">Straight-through Background Sample</option>
+                        <option value="rgb-correction-contribution">RGB Correction Contribution</option>
+                        <option value="front-blend-source">Front Blend Source</option>
+                    </select>
+                    <label><input id="skip-main-front-faces" type="checkbox"> Skip front faces in main view</label>
+                    <button id="graph-blend-probe" type="button">Pick linear pixel</button>
+                    <button id="graph-blend-probe-repeat" type="button" disabled>Read same pixel</button>
+                    <small id="graph-blend-probe-result" aria-live="polite"></small>
                 </details>
             </div>
         </div>
