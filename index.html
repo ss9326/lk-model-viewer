@@ -137,7 +137,7 @@
 
             #bsdf-tests summary, #volume-settings summary { cursor: pointer; }
             #bsdf-tests label, #volume-settings label { display: block; margin-top: 5px; }
-            #bsdf-tests select { display: block; width: 100%; }
+            #bsdf-tests select, #transparent-visualization { display: block; width: 100%; }
             #bsdf-tests button { margin-top: 6px; }
             #bsdf-tests small { display: block; max-width: 185px; line-height: 1.4; margin-top: 6px; }
 
@@ -243,7 +243,7 @@
                 }
             }
         </style>
-      <script type="module" crossorigin src="/lk-model-viewer/assets/main-7QcfTGDd.js"></script>
+      <script type="module" crossorigin src="/lk-model-viewer/assets/main-bKsj_UZf.js"></script>
     </head>
     <body>
         <div id="test-controls-container" class="is-collapsed">
@@ -300,6 +300,13 @@
                 <span id="exposure-value" class="test-control-value">1.0</span>
             </div>
             <div id="tint-controls" class="test-controls" hidden>
+                <label for="transparent-visualization">Graph output</label>
+                <select id="transparent-visualization">
+                    <option value="final">Final render</option>
+                    <option value="transmittance">RGB transmittance (unblended)</option>
+                    <option value="radiance">Surface radiance (unblended)</option>
+                    <option value="glass-scene-sample">Glass Scene Sample</option>
+                </select>
                 <details id="volume-settings">
                     <summary>Volume settings</summary>
                     <label><input id="rear-tint" type="checkbox" checked> Rear surface tint</label>
@@ -337,6 +344,7 @@
                             <option value="scene">Scene</option>
                             <option value="environment">Environment (HDR)</option>
                         </select>
+                        <label><input id="exclude-glass-capture-backfaces" type="checkbox"> Exclude graph backfaces from scene capture</label>
                         <label><input id="glass-entry-reflection" type="checkbox" checked> Entry Fresnel reflection</label>
                         <label for="glass-rear-model">Rear geometry model</label>
                         <select id="glass-rear-model">
@@ -387,7 +395,7 @@
                 alt="A 3D model of a Eyeglass/Sunglass"
                 poster="/static/image/loading.gif" 
                 environment-image="/static/env/env_2.hdr"
-                shadow-intensity="1"
+                shadow-intensity="0"
                 tone-mapping="linear"
                 auto-ground
                 flip-x
